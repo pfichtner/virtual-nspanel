@@ -103,6 +103,10 @@ def main():
     try:
         while True:
             time.sleep(0.5)
+            try:
+                bridge.advance(500)          # fire display timers (DISP-06)
+            except Exception:
+                pass
     except KeyboardInterrupt:
         print("\nstopping")
     finally:

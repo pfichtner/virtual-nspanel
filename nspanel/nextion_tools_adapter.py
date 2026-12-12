@@ -293,6 +293,18 @@ class NextionToolsAdapter:
             except Exception:
                 pass
 
+    def on_event(self, kind, handler):
+        self._core.on_event(kind, handler)
+
+    def tick(self, ms):
+        if self.real:
+            return self._pump()         # real engine fires its own timers while idling
+        return self._core.tick(ms)
+
+    @property
+    def event_log(self):
+        return self._core.event_log
+
     # --- inspection surface (what run_emulator.py's render reads) ---
 
     @property

@@ -8,6 +8,8 @@ behaviour over UART; it does NOT execute arbitrary compiled .TFT images
 
 from __future__ import annotations
 
+import re
+
 from .hmi import Hmi
 
 CMD_TERM = b"\x00"                   # Nextion command terminator
@@ -15,6 +17,10 @@ OK = b"ok\r"
 ERR = b"error\r"
 D7_READY = b"Ready to receive"        # .TFT (D7) download handshake tokens
 D7_DONE = b"Complete download"
+
+# Nextion built-in timer objects timer0..timer7: `timerN=val` (ms) starts a periodic
+# timer; `timer0=0` stops it. DISP-06.
+_TIMER_RE = re.compile(r"timer([0-7])(?:\.val)?$")
 
 
 def _unquote(s):
@@ -37,6 +43,10 @@ class NextionEmulator:
         self.brightness = 0xFF
         self.asleep = False
         self.dim = False
+        self.event_log = []              # (kind, name) events that fired (DISP-06)
+        self._timers = {}                # timer name -> [period_ms, remaining_ms]
+        self._handlers = {}              # kind ('page'/'touch'/'timer'/'*') -> [handlers]
+        self._feeding = False            # true while feed() runs; a nested feed() won't drain
 
     # --- output helpers ---
     def _ok(self):
@@ -52,10 +62,20 @@ class NextionEmulator:
 
     # --- input ---
     def feed(self, data):
-        """Consume `data`; return any output produced (responses / touch / d7)."""
+        """Consume `data`; return output produced, unless nested (a tick handler)."""
+        nested = self._feeding
+        self._feeding = True
+        try:
+            self._feed_run(data)
+        finally:
+            self._feeding = nested
+        return b"" if nested else self.drain()
+
+    def _feed_run(self, data):
+        """Process `data`'s commands, appending output to self.out (drained by caller)."""
         if self._d7 is not None:            # in .TFT download mode
             self._feed_d7(data)
-            return self.drain()
+            return
         self._pending += data
         buf = self._pending
         self._pending = bytearray()
@@ -63,7 +83,7 @@ class NextionEmulator:
             cmd, buf = buf.split(b"\x00", 1)
             self._run_command(cmd)
         self._pending = buf
-        return self.drain()
+        pass   # outermost feed()/tick() drains self.out
 
     # --- command dispatch ---
     def _run_command(self, raw):
@@ -100,6 +120,9 @@ class NextionEmulator:
         if key == "touch":                  # explicit touch query (no-op ok)
             self._ok()
             return
+        if _TIMER_RE.match(key):               # built-in timer objects (DISP-06)
+            self._do_timer(int(_TIMER_RE.match(key).group(1)), arg)
+            return
 
         # component attribute: comp.prop
         if "." not in key:
@@ -130,6 +153,7 @@ class NextionEmulator:
             return
         self.hmi.current = pid
         self._ok()
+        self._fire("page", self.hmi.pages[pid].name)
 
     def _do_brightness(self, arg):
         try:
@@ -192,6 +216,53 @@ class NextionEmulator:
         self.out += (comp_name + "+\r").encode("latin-1")
         self.out += (comp_name + "-\r").encode("latin-1")
         self.touch_log.append(comp_name)
+        self._fire("touch", comp_name)
+
+    # --- events + timers (DISP-06) ---
+    def on_event(self, kind, handler):
+        """Register handler(kind, name, emu) for a kind or '*' (every event)."""
+        self._handlers.setdefault(kind, []).append(handler)
+
+    def _fire(self, kind, name):
+        """Record and dispatch an event; a handler may drive the display via emu."""
+        self.event_log.append((kind, name))
+        for fn in self._handlers.get(kind, ()):
+            fn(kind, name, self)
+        for fn in self._handlers.get("*", ()):
+            fn(kind, name, self)
+
+    def _do_timer(self, n, arg):
+        """timerN=val: nonzero period re-arms a periodic timer; 0 stops it. Decimal, then hex."""
+        arg = (arg or "").strip()
+        period = None
+        try:
+            period = int(arg)
+        except ValueError:
+            try:
+                period = int(arg, 16)
+            except ValueError:
+                period = None
+        if period is None:
+            self._err()
+            return
+        self._timers["timer%d" % n] = [period, period]     # [period, remaining]
+        self._ok()
+
+    def tick(self, ms):
+        """Advance timers by ms; fire each that elapses (re-armed for periodic). One fire/call/timer."""
+        self._feeding = True
+        try:
+            for name in list(self._timers):
+                t = self._timers[name]
+                if t[0] <= 0:
+                    continue
+                t[1] -= ms
+                if t[1] <= 0:
+                    self._fire("timer", name)
+                    t[1] += t[0]
+        finally:
+            self._feeding = False
+        return self.drain()
 
     # --- .TFT (D7) upload simulation ---
     def _start_d7(self, s):

@@ -19,7 +19,7 @@ arbitrary compiled `.TFT` images or reproduce the Nextion operating system
 | DISP-03 | Accept Nextion UART commands from firmware | ✅ core + bridge |
 | DISP-04 | Maintain page/component/attribute state | ✅ verified across two interfaces |
 | DISP-05 | Simulate touch, send UART responses | ✅ `btn0+` / `btn0-` |
-| DISP-06 | HMI scripts, timers, page events | ⚠️ partial: page change only |
+| DISP-06 | HMI scripts, timers, page events | ✅ 0c: timers + page + component events (HMI-script exec stays DISP-09) |
 | DISP-07 | Simulate `.TFT` upload protocol + ack | ✅ D7 handshake, stored in `tft_flash` |
 | DISP-08 | Inspect/validate `.TFT` files | ⚠️ not yet |
 | DISP-09 | Execute arbitrary `.TFT` applications | ➖ out of scope |

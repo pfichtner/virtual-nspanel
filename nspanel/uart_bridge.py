@@ -80,6 +80,11 @@ class UartBridge:
         self.emu.touch(comp_name)
         self.push(self.emu.drain())
 
+    def advance(self, ms):
+        """Fire the display's internal timers (DISP-06); push any output to the MCU.
+        A running deployment calls this on a periodic loop."""
+        self.push(self.emu.tick(ms))
+
     def close(self):
         if self._srv:
             self._srv.close()
