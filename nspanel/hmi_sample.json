@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "resolution": [480, 320],
+  "pages": [
+    {
+      "id": 0,
+      "name": "home",
+      "components": [
+        { "name": "tft_bg", "type": "tft", "val": 0 },
+        { "name": "btn0", "type": "button", "val": 0, "txt": "ON" },
+        { "name": "btn1", "type": "button", "val": 0, "txt": "OFF" },
+        { "name": "txt_status", "type": "text", "txt": "Booting" },
+        { "name": "led0", "type": "led", "val": 0 }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "menu",
+      "components": [
+        { "name": "txt_title", "type": "text", "txt": "Menu" },
+        { "name": "slider0", "type": "slider", "val": 50 }
+      ]
+    }
+  ]
+}

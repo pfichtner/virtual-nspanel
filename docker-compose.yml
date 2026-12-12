@@ -1,0 +1,25 @@
+# Virtual NSPanel Lab -- docker-compose skeleton (Milestone 0).
+# Only the nextion-emulator service is implemented for now; the others are
+# placeholders that appear when their stages land. The daemon is not reachable
+# in this build environment, so this file is for spec-compliance / later deploy.
+services:
+  nextion-emulator:
+     build: .
+     image: virtual-nspanel/nextion-emulator
+     ports:
+       - "5000:5000"     # UART bridge (serial-compatible TCP endpoint)
+       - "8080:8080"     # browser render
+     volumes:
+       - ./nspanel/hmi_sample.json:/app/nspanel/hmi_sample.json:ro
+
+    # --- placeholders (future stages) ---
+    # esp32-emulator:    # Stage 1 -- executes the actual ESP32 firmware (ESP-EMU)
+    #   build: ./services/esp32-emulator
+    #   environment:
+    #     - NEXTION_UART=tcp://nextion-emulator:5000
+    # hardware-bridge:    # Stage 3 -- relays, buttons, GPIO
+    #   build: ./services/hardware-bridge
+    # device-manager:     # Stage 6 -- create/start/stop/reboot devices
+    #   build: ./services/device-manager
+    # web-dashboard:      # Stage 6 -- management UI
+    #   build: ./services/web-dashboard

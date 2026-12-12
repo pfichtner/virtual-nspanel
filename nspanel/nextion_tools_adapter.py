@@ -1,0 +1,315 @@
+"""Milestone 0b: wire nextion-tools behind the UART bridge.
+
+This is the "preferred starting point" the PRD names (PRD 3.2 / 10): a real Nextion
+emulator. It plugs into the *same seam* the stand-in core does -- the feed()/drain()/
+touch() surface UartBridge and run_emulator.py expect -- so nothing above the bridge
+changes.
+
+NextionToolsAdapter is duck-typed to NextionEmulator. When nextion-tools is importable
+and a Project can be built from the Hmi, the protocol engine is the real
+`nextion_tools.emu.Display` (the NSPanel's NX4832F035 display model); otherwise it
+falls back to the stand-in core, unchanged. `backend` reports which is active and
+`reason` explains a fallback, so a test can assert the wiring honestly.
+
+Asset gap: the real NSPanel .HMI/.TFT are not in the repo yet, so project_from_hmi()
+builds a real nextion-tools Project (the Editor's .HMI binary) from the stand-in Hmi
+model. That is the stand-in playing the real asset's role until the asset arrives; a
+real .HMI can be loaded instead by passing its path to NextionToolsAdapter(hmi, hmi_path=...).
+
+The core (nextion_core.NextionEmulator) is always constructed: it is the fallback
+engine and the static inspection model (.hmi / .brightness / .asleep / .tft_flash that
+run_emulator.py's browser render reads). The two engines use different frame
+terminators (\x00 vs FF FF FF), so the core is never mirror-fed under the real engine.
+"""
+
+from __future__ import annotations
+
+import struct
+import threading
+
+from .nextion_core import NextionEmulator
+
+# Nextion .HMI binary-layout constants (verified against nextion_tools 0.2.0,
+# nextion_tools.hmi). Hardcoded so the builder has no import-time dependency on
+# nextion-tools; project_from_hmi only runs when the real engine is brought up.
+PAGE_HEADER = 56
+PAGE_TYPE = 121
+STRING_ATTRS = frozenset({"objname", "txt", "path", "from", "val0", "val1"})
+_DATA_START = 0x1000
+
+# Core Hmi type name -> Nextion object type id (the int the .HMI binary stores).
+_TYPE = {
+    "button": 98, "text": 116, "textarea": 116, "led": 53, "slider": 1, "tft": 116,
+    "checkbox": 90, "combobox": 110, "progress": 114, "template": 100,
+    "touch_button": 108, "": 116,
+}
+
+
+class _InProcessTransport:
+    """A nextion_tools Transport bridging an in-process Display behind feed()/drain().
+
+    The MCU's bytes arrive via feed_input() (delivered to the display's on_data
+    callback); the display's replies leave through send() into `out`, which the
+    adapter drains. This keeps the display's own threaded output loop intact while
+    presenting a synchronous feed()/drain() to UartBridge.
+    """
+
+    def __init__(self):
+        self._on_data = None
+        self._on_disconnect = None
+        self.out = bytearray()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def start(self, on_data, on_connect=None, on_disconnect=None):
+        self._on_data = on_data
+        self._on_disconnect = on_disconnect or (lambda: None)
+
+    @property
+    def connected(self):
+        return not self._closed
+
+    def send(self, data):
+        with self._lock:
+            self.out += data
+
+    def feed_input(self, data):
+        if self._on_data is not None:
+            self._on_data(data)
+
+    def take(self):
+        with self._lock:
+            data = bytes(self.out)
+            self.out = bytearray()
+            return data
+
+    def close(self):
+        self._closed = True
+        self._on_data = None
+        self._on_disconnect = None
+
+
+# ---- build a real nextion-tools Project from the stand-in Hmi ------------------
+
+def _record(name, value):
+    if name in STRING_ATTRS:
+        raw = value.encode("utf-8") + b"\0"
+    else:
+        raw = int(value).to_bytes(4 if name not in ("type", "id", "vscope", "sendkey") else 1, "little")
+    body = name.encode("latin1").ljust(16, b"\0") + raw
+    return struct.pack("<I", len(body)) + body
+
+
+def _marker_and_code(event, lines):
+    marker = ("codes%s-%d" % (event, len(lines))).encode("latin1")
+    out = struct.pack("<I", len(marker)) + marker
+    for line in lines:
+        out += struct.pack("<I", len(line.encode("utf-8"))) + line.encode("utf-8")
+    return out
+
+
+def _component_bytes(c, cid):
+    attrs = {"objname": c["name"], "type": c["type"], "id": cid if c["id"] is None else c["id"]}
+    attrs.update(c["attrs"])
+    out = b"".join(_record(k, v) for k, v in attrs.items())
+    out += b"".join(_marker_and_code(e, lines) for e, lines in c["events"].items())
+    return out + struct.pack("<I", 0)
+
+
+def _page_block(p):
+    comps = [{"name": p["name"], "type": PAGE_TYPE, "attrs": {"vscope": 0},
+              "events": p.get("events", {}), "id": None}] + p["components"]
+    bodies = [_component_bytes(c, i) for i, c in enumerate(comps)]
+    table = b""
+    offset = 12 * len(bodies)
+    for body in bodies:
+        table += struct.pack("<III", offset, len(body), 0)
+        offset += len(body)
+    header = bytearray(PAGE_HEADER)
+    total = PAGE_HEADER + len(table) + sum(len(b) for b in bodies)
+    struct.pack_into("<III", header, 4, total, PAGE_HEADER, len(bodies))
+    header[24:40] = p["name"].encode("latin1").ljust(16, b"\0")
+    return bytes(header) + table + b"".join(bodies)
+
+
+def _build(pages):
+    blocks = {}
+    resources = []
+    for i, p in enumerate(pages):
+        block = p.get("block") or ("%d.pa" % (len(pages) - 1 - i))
+        resources.append(block)
+        blocks[block] = _page_block(p)
+    for name in resources:
+        blocks.setdefault(name, b"\0" * 16)
+    main = bytearray(96 + 16 * len(resources))
+    struct.pack_into("<I", main, 28, len(resources))
+    for i, name in enumerate(resources):
+        main[96 + 16 * i + 8:96 + 16 * i + 16] = name.encode("latin1").ljust(8, b"\0")[:8]
+    blocks["main.HMI"] = bytes(main)
+    entries = [(name, data, 0) for name, data in blocks.items()]
+    directory = struct.pack("<I", len(entries))
+    payload = b""
+    for name, data, flags in entries:
+        directory += name.encode("latin1").ljust(16, b"\0") + \
+            struct.pack("<III", _DATA_START + len(payload), len(data), flags)
+        payload += data
+    return directory.ljust(_DATA_START, b"\0") + payload
+
+
+def project_from_hmi(hmi):
+    """Build a real nextion_tools Project (the Editor's .HMI binary) from a core Hmi.
+
+    Each component gets a rect (so the display can place it and press() has an area to
+    hit) and, for buttons, sendkey=3 (report press+release as 0x65 frames).
+    """
+    from nextion_tools.hmi import Project
+
+    pages = []
+    for p in sorted(hmi.pages.values(), key=lambda x: x.id):
+        comps = []
+        for i, c in enumerate(p.components.values()):
+            attrs = {"val": int(c.val or 0)}
+            if c.txt:
+                attrs["txt"] = c.txt
+            # a rect so the display can place the component and press() has something to hit
+            attrs["x"] = 10
+            attrs["y"] = 10 + i * 50
+            attrs["w"] = 120
+            attrs["h"] = 40
+            attrs["type"] = _TYPE.get(c.type, 116)
+            if c.type == "button":
+                attrs["sendkey"] = 3
+            for k, v in c.extra.items():
+                if k in ("x", "y", "w", "h", "val", "txt", "type", "sendkey"):
+                    continue
+                try:
+                    attrs[k] = int(v)
+                except (TypeError, ValueError):
+                    attrs[k] = str(v)
+            comps.append({"name": c.name, "type": attrs["type"], "attrs": attrs,
+                          "events": {}, "id": None})
+        pages.append({"name": p.name, "components": comps, "events": {}, "block": None})
+    return Project.parse(_build(pages))
+
+
+class NextionToolsAdapter:
+    """Drive the real nextion-tools Display behind the bridge, with a core fallback.
+
+    Duck-types NextionEmulator: feed()/drain()/touch() plus the .hmi / .brightness /
+    .asleep / .tft_flash / .touch_log attributes UartBridge and run_emulator.py read.
+    prefer: "auto" tries the real engine and falls back on any error; "tools" forces it
+    (raises if unavailable); "core" forces the stand-in.
+    """
+
+    def __init__(self, hmi, hmi_path=None, prefer="auto", timeout=3.0, hold=0.05):
+        self.hmi = hmi
+        self._hmi_path = hmi_path
+        self._core = NextionEmulator(hmi)
+        self.timeout = timeout
+        self.hold = hold
+        self._transport = None
+        self._display = None
+        self._touch_log = []
+        self.backend = "nextion-core"
+        self.reason = ""
+        if prefer == "tools":
+            self._bring_up()
+        elif prefer == "auto":
+            try:
+                self._bring_up()
+            except Exception as e:
+                self.reason = "nextion-tools unavailable or unloadable: %r" % (e,)
+
+    @property
+    def real(self):
+        return self._display is not None
+
+    def _bring_up(self):
+        from nextion_tools.emu import Display, UnsupportedCode
+
+        if self._hmi_path:
+            from nextion_tools.hmi import Project
+            project = Project.load(self._hmi_path)
+        else:
+            project = project_from_hmi(self.hmi)
+        tr = _InProcessTransport()
+        try:
+            disp = Display(tr, hmi=project, scripts=True)
+        except UnsupportedCode:
+            # the HMI's code uses an instruction the interpreter can't run: load the
+            # structure and skip the code (as the docs suggest) rather than drop the HMI.
+            disp = Display(tr, hmi=project, scripts=False)
+        self._transport = tr
+        self._display = disp
+        self.backend = "nextion-tools"
+
+    # --- protocol surface (what UartBridge calls) ---
+
+    def feed(self, data):
+        if self.real:
+            self._transport.feed_input(data)         # MCU -> display
+            return self._pump()
+        return self._core.feed(data)
+
+    def drain(self):
+        if self.real:
+            return self._pump()
+        return self._core.drain()
+
+    def _pump(self):
+        try:
+            self._display.wait_until_idle(self.timeout)
+        except Exception:
+            pass
+        return self._transport.take()
+
+    def touch(self, name):
+        if not self._has(name):
+            return
+        if self.real:
+            try:
+                # a real display only sees the current page; an off-page/covered/hidden
+                # component is a no-op, as on hardware.
+                self._display.press(name, hold=self.hold)
+                self._display.wait_until_idle(self.timeout)
+            except Exception:
+                pass
+        else:
+            self._core.touch(name)
+        self._touch_log.append(name)
+
+    def boot(self):
+        if self.real:
+            self._display.boot()
+            return self._pump()
+        return self._core.drain()
+
+    def close(self):
+        if self._transport is not None:
+            self._transport.close()
+        if self._display is not None:
+            try:
+                self._display.close()
+            except Exception:
+                pass
+
+    # --- inspection surface (what run_emulator.py's render reads) ---
+
+    @property
+    def tft_flash(self):
+        return bytes(self._display.flash) if self.real else self._core.tft_flash
+
+    @property
+    def brightness(self):
+        return self._core.brightness
+
+    @property
+    def asleep(self):
+        return self._core.asleep
+
+    @property
+    def touch_log(self):
+        return self._touch_log
+
+    def _has(self, name):
+        return any(name in p.components for p in self.hmi.pages.values())
