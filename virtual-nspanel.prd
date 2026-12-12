@@ -1,0 +1,742 @@
+# Product Requirements Document (PRD)
+## Virtual NSPanel Lab
+**Version:** 1.1  
+**Status:** Updated — Nextion emulator as a distinct subsystem  
+**Platform:** Linux + Docker  
+**Target hardware:** Sonoff NSPanel (ESP32 + Nextion display)
+
+---
+
+# 1. Product Overview
+
+## 1.1 Purpose
+
+Virtual NSPanel Lab is a software-based hardware emulator that allows developers to run, test, and debug Sonoff NSPanel firmware without owning the physical hardware.
+
+The application will provide a virtual representation of the Sonoff NSPanel, including:
+
+- ESP32 microcontroller.
+- Nextion touchscreen display.
+- GPIO interfaces.
+- Relays.
+- Physical buttons.
+- UART communication.
+- Network connectivity.
+- MQTT communication with Home Assistant.
+
+The primary objective is to execute actual ESP32 firmware binaries rather than reimplementing firmware functionality in software.
+
+The virtual device must be sufficiently compatible that Home Assistant and its NSPanel backend can interact with it without requiring modifications to the backend.
+
+The emulation targets the device's **externally observable behaviour**, not a reproduction of the proprietary Nextion operating system or the physical display's electrical characteristics. Compatibility is defined as "the target firmware can run and communicate with the virtual display and peripherals over their real interfaces." Unsupported hardware behaviours and differences from physical devices are documented, not hidden.
+
+## 1.2 Primary objectives
+
+1. Execute actual Tasmota firmware binaries.
+2. Execute custom ESP32 firmware binaries.
+3. Simulate the NSPanel hardware environment.
+4. Emulate Nextion display communication.
+5. Provide an interactive virtual touchscreen.
+6. Connect to an existing Home Assistant installation.
+7. Support firmware flashing, rebooting and persistent storage.
+8. Support multiple independent virtual NSPanels.
+
+## 1.3 Non-goals
+
+The initial product will not attempt to:
+
+- Emulate every ESP32 peripheral.
+- Provide cycle-accurate electrical simulation.
+- Reproduce the physical display's electrical characteristics.
+- Guarantee compatibility with every ESP32 firmware.
+- Execute arbitrary compiled Nextion TFT files without a compatible interpreter.
+- Reproduce exact pixel-level rendering of every Nextion component.
+
+---
+
+# 2. Target Environment
+
+| Property | Requirement |
+|---|---|
+| Host operating system | Linux |
+| Container runtime | Docker |
+| Orchestration | Docker Compose |
+| CPU architecture | x86-64 initially |
+| Microcontroller | Original ESP32 |
+| Display resolution | 480 × 320 |
+| Display type | Nextion |
+| Network | Ethernet / Wi-Fi emulation |
+| Backend | Home Assistant |
+| Messaging | MQTT |
+| Interface | Web application |
+
+---
+
+# 3. System Architecture
+
+The system consists of five primary subsystems: the ESP32 emulator, the Nextion emulator, a UART bridge, the hardware simulation layer, and network services. The Nextion emulator exposes a serial-compatible interface — a PTY or TCP endpoint — so the ESP32 firmware talks to it as though it were a physical display.
+
+## 3.1 ESP32 Emulator
+
+Responsibilities:
+
+- Execute actual ESP32 firmware.
+- Emulate ESP32 flash memory.
+- Support firmware flashing.
+- Provide virtual UART interfaces.
+- Provide network connectivity.
+- Expose debugging information.
+- Persist device configuration.
+
+Preferred technology:
+
+Espressif ESP-EMU.
+
+Repository:
+https://github.com/espressif/esp-emulator
+
+## 3.2 Nextion Emulator
+
+The Nextion display is a second computer with its own processor and firmware; it is not a plain LCD. The emulator therefore reproduces the display's externally observable behaviour over UART, using an `.HMI` project as its display definition. It does not reimplement the proprietary Nextion operating system, nor does it execute arbitrary compiled `.TFT` images.
+
+Responsibilities:
+
+- Simulate the Nextion display controller.
+- Render a 480 × 320 interface.
+- Interpret Nextion serial commands.
+- Generate touch events.
+- Send Nextion-compatible serial responses.
+- Support page navigation, timers and component events.
+- Maintain page, component and attribute state.
+- Simulate the `.TFT` upload protocol and acknowledgements.
+- Expose a serial-compatible interface (PTY or TCP) consumed by the UART bridge.
+
+Display assets:
+
+| File | Role |
+|---|---|
+| ESP32 `.bin` | Firmware executed on the virtual ESP32. |
+| Nextion `.HMI` | Editable source project: pages, components, resources, display-side scripts. Primary display definition. |
+| Nextion `.TFT` | Compiled display image uploaded to a physical display. Not the Nextion OS. Parsed where possible; upload protocol simulated. |
+
+Preferred starting point:
+
+Nextion Tools.
+
+Repository:
+https://github.com/jamesmulcahy/nextion-tools
+PyPI:
+https://pypi.org/project/nextion-tools/
+
+The implementation must evaluate Nextion Tools (HMI loading, browser rendering, serial/PTY/TCP, touch simulation, component state, `.TFT` upload acknowledgement) against the actual NSPanel `.HMI` project before committing. It is marked alpha; its documentation notes limitations in rendering and HMI script support. It also implements a receiver for the NSPanel Terminal protocol (nspanel-terminal), a display mode distinct from the conventional Nextion instruction protocol.
+
+Display emulator requirements:
+
+| ID | Requirement | Priority |
+|---|---|---|
+| DISP-01 | Load NSPanel `.HMI` projects | Must |
+| DISP-02 | Render the display in a browser | Must |
+| DISP-03 | Accept Nextion UART commands from the ESP32 firmware | Must |
+| DISP-04 | Maintain page, component and attribute state | Must |
+| DISP-05 | Simulate touch events and send corresponding UART responses | Must |
+| DISP-06 | Support relevant HMI scripts, timers and page events | Must |
+| DISP-07 | Simulate `.TFT` upload protocol and acknowledgements | Should |
+| DISP-08 | Inspect and validate `.TFT` files | Should |
+| DISP-09 | Execute arbitrary compiled `.TFT` applications | Out of scope initially |
+| DISP-10 | Reproduce exact pixel rendering and all Nextion hardware behaviours | Future enhancement |
+
+## 3.3 Hardware Simulation Layer
+
+Responsibilities:
+
+- GPIO simulation.
+- Relay simulation.
+- Physical button simulation.
+- UART routing.
+- Hardware state management.
+
+All hardware components must be accessible through a consistent virtual hardware API.
+
+## 3.4 Web Management Interface
+
+Responsibilities:
+
+- Create virtual devices.
+- Upload firmware.
+- Configure device parameters.
+- Start and stop devices.
+- Reboot devices.
+- View display output.
+- Interact with touchscreen.
+- Inspect logs.
+- Monitor network connectivity.
+
+---
+
+# 4. Development Stages
+
+# Stage 1 — ESP32 Emulator Proof of Concept
+
+**Priority: Critical**
+
+### Objective
+
+Prove that actual ESP32 firmware can execute inside the Linux/Docker environment.
+
+### Requirements
+
+- Build ESP-EMU in a Docker container.
+- Configure the original ESP32 target.
+- Upload a firmware binary.
+- Initialize virtual flash.
+- Boot firmware.
+- Expose serial output.
+- Capture boot logs.
+- Support device restart.
+
+### Test firmware
+
+Initially use a minimal ESP32 firmware application.
+
+Then test a precompiled Tasmota firmware image.
+
+### Acceptance criteria
+
+- ESP32 emulator starts successfully.
+- Firmware image can be loaded.
+- Firmware boot process is observable.
+- UART output is accessible.
+- Device state survives container restarts.
+
+### Deliverable
+
+A Docker container capable of executing an ESP32 firmware image.
+
+---
+
+# Stage 2 — Firmware Management
+
+**Priority: Critical**
+
+### Objective
+
+Implement firmware upload and lifecycle management.
+
+### Supported firmware
+
+| Format | Description |
+|---|---|
+| ESP32 application BIN | Application firmware |
+| Full flash image | Complete ESP32 flash image |
+| Tasmota BIN | Precompiled Tasmota firmware |
+| Custom BIN | PlatformIO / Arduino / ESP-IDF firmware |
+
+### Requirements
+
+- Upload firmware through a web interface.
+- Store firmware images.
+- Select firmware per virtual device.
+- Support flash offsets.
+- Support complete flash layouts.
+- Support firmware replacement.
+- Support device reboot.
+- Preserve flash contents between restarts.
+
+### Firmware metadata
+
+Each firmware image should have:
+
+- Filename.
+- File size.
+- Upload date.
+- SHA-256 checksum.
+- Firmware type.
+- Flash address.
+- Target architecture.
+
+### Acceptance criteria
+
+- Multiple firmware images can be stored.
+- Firmware can be assigned to different devices.
+- Firmware replacement works.
+- Existing device flash data is preserved when appropriate.
+- Invalid images are rejected.
+
+### Deliverable
+
+Firmware management subsystem.
+
+---
+
+# Stage 3 — Virtual NSPanel Hardware
+
+**Priority: Critical**
+
+### Objective
+
+Implement the physical hardware surrounding the ESP32.
+
+### Components
+
+| Component | Simulation requirement |
+|---|---|
+| ESP32 GPIO | Digital input/output |
+| Relay 1 | On/off state |
+| Relay 2 | On/off state |
+| Physical button 1 | Press/release events |
+| Physical button 2 | Press/release events |
+| UART | Bidirectional communication |
+| Wi-Fi | Network connectivity |
+| Flash | Persistent storage |
+
+### Requirements
+
+- Create virtual GPIO interfaces.
+- Implement relay state management.
+- Implement button events.
+- Connect virtual GPIO to firmware.
+- Implement UART communication.
+- Support configurable pin mappings.
+- Expose hardware state to the management interface.
+
+### Acceptance criteria
+
+- Firmware can interact with virtual hardware.
+- Relay commands change relay state.
+- Button interactions generate expected GPIO events.
+- UART communication works bidirectionally.
+
+### Deliverable
+
+Virtual NSPanel hardware abstraction layer.
+
+---
+
+# Stage 4 — Nextion Display Emulator
+
+**Priority: Critical**
+
+### Objective
+
+Provide an interactive virtual replacement for the physical Nextion display.
+
+### Requirements
+
+Display:
+
+- Resolution: 480 × 320.
+- Touch interaction using mouse.
+- Page navigation.
+- Text rendering.
+- Images.
+- Buttons.
+- Sliders.
+- Gauges.
+- Numeric values.
+- Component events.
+
+### Communication
+
+The emulator must:
+
+- Receive serial commands from ESP32 firmware.
+- Interpret supported Nextion instructions.
+- Update the virtual display.
+- Generate touch events.
+- Return the appropriate Nextion serial responses.
+
+### Firmware support
+
+Two approaches must be investigated:
+
+1. Load a Nextion HMI project and interpret it.
+2. Parse compiled TFT firmware and implement a compatible runtime.
+
+The first approach is the preferred initial implementation.
+
+Executing arbitrary compiled `.TFT` images is out of scope initially; the emulator simulates the `.TFT` upload protocol and acknowledgements rather than running them as a physical display would (see DISP-09/DISP-10 in §3.2).
+
+### Acceptance criteria
+
+- Display is rendered in a browser.
+- Mouse clicks generate touch events.
+- UART commands update the display.
+- Touch events are returned to the ESP32.
+- Page changes are reflected visually.
+- The emulator supports the commands and interactions used by the target firmware and HMI, not merely a convincing static screenshot.
+
+### Deliverable
+
+Interactive Nextion emulator.
+
+---
+
+# Stage 5 — Home Assistant Integration
+
+**Priority: Critical**
+
+### Objective
+
+Connect the virtual NSPanel to a real Home Assistant installation.
+
+### Requirements
+
+- Connect to an existing MQTT broker.
+- Support configurable broker credentials.
+- Support device-specific MQTT identities.
+- Publish firmware status.
+- Receive MQTT commands.
+- Support device availability.
+- Preserve expected MQTT topic structure.
+- Support multiple virtual devices.
+
+### Compatibility
+
+The backend must not require modifications to recognize the virtual device.
+
+The emulator must reproduce the relevant device behavior, MQTT topics, payload formats and timing.
+
+### Acceptance criteria
+
+- Home Assistant can communicate with the virtual panel.
+- Existing NSPanel backend can control it.
+- Commands reach the firmware.
+- Firmware responses reach Home Assistant.
+- Device availability is correctly represented.
+
+### Deliverable
+
+Working virtual NSPanel connected to Home Assistant.
+
+---
+
+# Stage 6 — Web Management Interface
+
+**Priority: High**
+
+### Objective
+
+Create a central interface for managing virtual NSPanels.
+
+### Dashboard
+
+Display:
+
+- Device name.
+- Device status.
+- Firmware version.
+- Network status.
+- MQTT status.
+- Display preview.
+- Relay states.
+
+### Device management
+
+Users must be able to:
+
+- Create devices.
+- Delete devices.
+- Duplicate devices.
+- Upload firmware.
+- Select firmware.
+- Start devices.
+- Stop devices.
+- Reboot devices.
+- Reset devices.
+
+### Virtual touchscreen
+
+The dashboard must provide:
+
+- Interactive 480 × 320 display.
+- Mouse-based touch input.
+- Full-screen mode.
+- Display refresh.
+- Visual feedback.
+
+### Debugging
+
+Provide:
+
+- ESP32 serial console.
+- UART traffic monitor.
+- MQTT traffic monitor.
+- Hardware event log.
+- Emulator log.
+
+### Acceptance criteria
+
+A user can manage a virtual NSPanel without accessing Docker containers manually.
+
+### Deliverable
+
+Web-based management dashboard.
+
+---
+
+# Stage 7 — Multiple Virtual Devices
+
+**Priority: High**
+
+### Objective
+
+Support multiple independent NSPanel instances.
+
+### Requirements
+
+Each virtual device must have independent:
+
+- ESP32 flash memory.
+- Firmware image.
+- Configuration.
+- MQTT identity.
+- Network configuration.
+- Nextion display state.
+- GPIO state.
+- Logs.
+
+### Acceptance criteria
+
+- Multiple panels can run simultaneously.
+- Devices cannot interfere with each other's state.
+- Each panel has its own display.
+- Each panel can use different firmware.
+- Each panel can connect to the same MQTT broker.
+
+### Deliverable
+
+Multi-device virtual NSPanel environment.
+
+---
+
+# Stage 8 — Advanced Debugging and Compatibility
+
+**Priority: Medium**
+
+### Objective
+
+Improve firmware compatibility and debugging capabilities.
+
+### Requirements
+
+- UART protocol inspection.
+- GPIO event tracing.
+- MQTT message inspection.
+- Firmware crash detection.
+- ESP32 boot diagnostics.
+- Performance monitoring.
+- Hardware compatibility reports.
+
+### Additional functionality
+
+- Firmware snapshots.
+- Restore previous firmware.
+- Automated reboot tests.
+- Automated MQTT tests.
+- Hardware event scripting.
+- Test scenarios.
+
+### Acceptance criteria
+
+A developer can diagnose firmware issues without physical NSPanel hardware.
+
+### Deliverable
+
+Advanced debugging environment.
+
+---
+
+# 5. Docker Architecture
+
+The application should be split into independently managed services.
+
+Proposed structure:
+
+```text
+virtual-nspanel/
+│
+├── docker-compose.yml
+│
+├── services/
+│   │
+│   ├── esp32-emulator/
+│   │   ├── Dockerfile
+│   │   └── src/
+│   │
+│   ├── nextion-emulator/
+│   │   ├── Dockerfile
+│   │   └── src/
+│   │
+│   ├── hardware-bridge/
+│   │   ├── Dockerfile
+│   │   └── src/
+│   │
+│   ├── device-manager/
+│   │   ├── Dockerfile
+│   │   └── src/
+│   │
+│   └── web-dashboard/
+│       ├── Dockerfile
+│       └── src/
+│
+├── firmware/
+│   ├── tasmota/
+│   └── custom/
+│
+├── displays/
+│   ├── hmi/
+│   └── tft/
+│
+├── devices/
+│   ├── nspanel-01/
+│   └── nspanel-02/
+│
+├── config/
+│
+├── data/
+│
+└── documentation/
+```
+
+The ESP32 emulator and hardware bridge must communicate through explicitly defined interfaces.
+
+Each virtual device should have an independent runtime and persistent storage.
+
+---
+
+# 6. Technical Requirements
+
+## 6.1 Performance
+
+Initial targets:
+
+| Metric | Target |
+|---|---|
+| Display resolution | 480 × 320 |
+| Display refresh | 15 FPS minimum |
+| Touch response | Under 100 ms |
+| Device startup | Under 30 seconds |
+| Simultaneous devices | 2 initially |
+| MQTT connectivity | LAN |
+| Runtime | Docker |
+
+These are initial product targets, subject to validation against the emulator's capabilities.
+
+## 6.2 Security
+
+- MQTT credentials must be configurable.
+- Firmware uploads must be validated.
+- Containers should run with minimum privileges.
+- Device storage must be isolated.
+- Management interface should support authentication.
+- Firmware files must not be executed directly by the host.
+
+## 6.3 Persistence
+
+Persist:
+
+- Firmware images.
+- ESP32 flash.
+- Device configurations.
+- Display projects.
+- Device identities.
+- Logs.
+
+---
+
+# 7. Testing Strategy
+
+Testing must occur at multiple levels.
+
+| Test level | Description |
+|---|---|
+| Unit tests | GPIO, relay, UART and MQTT components |
+| Integration tests | ESP32 emulator and Nextion communication |
+| Firmware tests | Actual Tasmota and custom binaries |
+| Home Assistant tests | MQTT integration |
+| UI tests | Touch interaction and display rendering |
+| Regression tests | Firmware updates and reboot behavior |
+| Multi-device tests | Multiple independent panels |
+
+A compatibility test suite should be maintained for every firmware version.
+
+---
+
+# 8. Definition of Done
+
+The product's initial full release is considered complete when:
+
+1. A user can create a virtual NSPanel.
+2. A user can upload an actual ESP32 firmware binary.
+3. The emulator can boot the firmware.
+4. The virtual ESP32 communicates with a Nextion emulator.
+5. The virtual display renders the HMI.
+6. Touch events reach the firmware.
+7. Relays and buttons are simulated.
+8. The device connects to Home Assistant.
+9. The existing backend communicates without modification.
+10. Multiple virtual devices can run independently.
+11. Firmware and device state persist across restarts.
+
+**Critical qualification:** These criteria require successful execution of the actual firmware. If a firmware image depends on unsupported ESP32 peripherals, those must be implemented or an explicit compatibility limitation documented.
+
+---
+
+# 9. Development Priorities
+
+| Priority | Stage | Importance |
+|---|---|---|
+| P0 | ESP32 emulator proof of concept | Critical |
+| P0 | Firmware management | Critical |
+| P0 | Virtual UART | Critical |
+| P0 | Nextion communication | Critical |
+| P0 | Nextion HMI/TFT compatibility layer | Critical |
+| P0 | Home Assistant connectivity | Critical |
+| P1 | Hardware simulation | High |
+| P1 | Web dashboard | High |
+| P1 | Multiple devices | High |
+| P2 | Advanced debugging | Medium |
+| P2 | Automated compatibility testing | Medium |
+
+---
+
+# 10. Recommended First Milestone
+
+## Milestone 0: Nextion compatibility proof
+
+Before building the complete lab, validate the Nextion emulator in isolation:
+
+1. Obtain the actual NSPanel `.HMI` and `.TFT` assets for the target model.
+2. Load the `.HMI` into the emulator.
+3. Render the initial screen.
+4. Connect a serial test program to the emulator's UART endpoint.
+5. Send representative Nextion commands.
+6. Verify page changes, text updates, component state and touch responses.
+7. Test the `.TFT` upload handshake.
+8. Compare the emulator's UART behaviour with a physical NSPanel, if available.
+
+**Acceptance criterion:** the emulator must correctly support the commands and display interactions used by the target firmware and HMI — not merely a convincing static screenshot.
+
+If this milestone fails, resolve the Nextion emulator strategy (Nextion Tools or a custom implementation) before investing in the rest of the system.
+
+---
+
+## Milestone 1: Boot a real Tasmota firmware image
+
+Before implementing the complete application, prove the following:
+
+1. Start ESP-EMU in Docker.
+2. Load an actual Tasmota ESP32 firmware image.
+3. Boot the firmware.
+4. Capture serial output.
+5. Verify Wi-Fi functionality.
+6. Verify MQTT connectivity.
+7. Confirm whether the firmware requires unsupported peripherals.
+
+This milestone is the project's main technical feasibility checkpoint.
+
+If successful, proceed with the virtual Nextion integration.
+
+If unsuccessful, identify the missing ESP32 functionality before investing in the rest of the system.
+
+**The guiding principle of this project is simple: emulate the hardware, not the firmware.**
