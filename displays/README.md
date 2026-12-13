@@ -16,4 +16,6 @@ curl -fsSL -o displays/hmi/nspanel_blank.hmi      https://raw.githubusercontent.
 ```
 
 Load into the real engine with `--hmi-path` (see `docker-compose.yml`).
-`boot.png` / `home.png` are rendered frames (evidence), kept on purpose.
+`boot.png` / `home.png` are rendered frames (evidence), kept on purpose. They are
+derived from the upstream NSPanel-Easy HMI above — see `THIRD_PARTY_NOTICES.md`
+in the repository root for its license (MIT, © Edward Firmo).

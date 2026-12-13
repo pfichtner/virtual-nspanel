@@ -10,6 +10,7 @@ An ESP32 (QEMU) + Nextion display emulator + MQTT/Home Assistant lab in Docker �
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Docker-blue)](https://www.docker.com/)
 [![ESP32](https://img.shields.io/badge/target-ESP32%20(classic)-red)](https://www.espressif.com/en/products/socs/esp32)
 [![Python](https://img.shields.io/badge/Nextion%20emulator-Python%203.11%2B-yellow)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-NSPanel--Easy%20blueprint-41bdf5)](https://www.home-assistant.io/)
 [![Status](https://img.shields.io/badge/milestones-0--6%20complete-brightgreen)](#milestones--status)
 
@@ -41,6 +42,7 @@ An ESP32 (QEMU) + Nextion display emulator + MQTT/Home Assistant lab in Docker �
 - [Configuration](#configuration)
 - [Documentation](#documentation)
 - [Acknowledgements](#acknowledgements)
+- [License](#license)
 
 ---
 
@@ -222,7 +224,7 @@ virtual-nspanel/
 ├── nspanel/                    # Nextion core, .HMI loader, UART bridge + tap
 ├── displays/
 │   ├── hmi/                    # NSPanel .HMI assets (fetched, not vendored)
-│   └── boot.png / home.png     # rendered frames (evidence)
+│   └── boot.png / home.png     # rendered frames (evidence; from upstream HMI)
 ├── services/
 │   ├── esp32-emulator/         # QEMU launcher, eFuse/flash tooling, firmware patches
 │   ├── mosquitto/              # MQTT broker
@@ -230,6 +232,8 @@ virtual-nspanel/
 │   └── web-dashboard/          # dashboard + device/firmware manager + diagnostics
 ├── tests/                      # per-milestone checks (host + opt-in live)
 ├── virtual-nspanel.prd         # product requirements document
+├── LICENSE                     # MIT (this project's own code)
+├── THIRD_PARTY_NOTICES.md      # upstream licenses (vendored blueprint, HMI, firmware)
 └── README.milestone*.md        # what each milestone proved — and didn't
 ```
 
@@ -303,3 +307,23 @@ This lab stands on upstream work it does not reimplement: Espressif's
 display assets), [ESPHome](https://esphome.io/), [Home Assistant](https://www.home-assistant.io/)
 and [Mosquitto](https://mosquitto.org/). Target hardware: Sonoff NSPanel (ESP32 +
 Nextion NX4832F035, 480 × 320).
+
+The NSPanel-Easy blueprint under `services/homeassistant/config/blueprints/` is a
+verbatim copy of upstream (v2026.12.0), and the `displays/*.png` screenshots are
+rendered from the upstream HMI — see [Licensing](#license) below. All other
+upstream firmware/display assets are fetched at build time, not vendored (no
+`.bin`/`.HMI`/`.TFT` binaries are tracked in this repository).
+
+## License
+
+This project's own code and documentation are licensed under the MIT License —
+see [`LICENSE`](LICENSE).
+
+Third-party material is **not** covered by that license. In particular, the
+vendored [NSPanel-Easy](https://github.com/edwardtfn/NSPanel-Easy) blueprint
+(unmodified) and the HMI-derived screenshots, plus the `.HMI` and firmware
+fetched/compiled at build time (NSPanel-Easy, MicroPython, Espressif QEMU),
+remain under their upstream licenses (MIT for NSPanel-Easy by Edward Firmo,
+with the full text reproduced there). See
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the itemised list and
+license texts.
