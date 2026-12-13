@@ -1,0 +1,24 @@
+---
+# Milestone 1 QEMU variant of NSPanel-Easy (edwardtfn/NSPanel-Easy v2026.12.0).
+# Same core/standard packages as upstream nspanel_esphome.yaml, but networked
+# via QEMU open_eth Ethernet (patch_qemu_variant.py swaps wifi -> OPENETH;
+# QEMU emulates no Wi-Fi radio) and with MQTT added for the Phase 3
+# reachability proof. The broker lives on the Compose lab network at a fixed
+# IP (172.30.0.10, see docker-compose.yml); the guest reaches it through
+# QEMU user-mode NAT. Override at build time: esphome -s mqtt_broker <ip> compile ...
+substitutions:
+  device_name: nspanel-emu
+  wifi_ssid: unused-in-qemu-variant
+  wifi_password: unused-in-qemu-variant
+  mqtt_broker: 172.30.0.10
+
+packages:
+  core_package: !include esphome/nspanel_esphome_core.yaml
+  standard_package: !include esphome/nspanel_esphome_standard.yaml
+  upload_tft_package: !include esphome/nspanel_esphome_addon_upload_tft.yaml
+
+mqtt:
+  broker: ${mqtt_broker}
+  port: 1883
+  discovery: true
+  discovery_prefix: homeassistant

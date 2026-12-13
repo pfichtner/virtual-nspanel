@@ -5,3 +5,6 @@ __pycache__/
 # See displays/README.md for the source and one-line fetch.
 displays/hmi/*.hmi
 displays/tft/*.tft
+
+# Generated ESP32 flash image (rebuilt by services/esp32-emulator/merge_flash.py).
+services/esp32-emulator/flash.bin
