@@ -60,13 +60,15 @@ RUN mkdir -p /out \
 FROM ubuntu:24.04
 # Runtime libs of the prebuilt qemu-system-xtensa (libslirp is the only one
 # not bundled in the tarball's lib/ dir); tini reaps/orders signals as PID 1.
+# python3 runs patch_identity.py (Milestone 5 per-device flash rename).
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-        libglib2.0-0t64 libpixman-1-0 libslirp0 libsdl2-2.0-0 tini \
+        libglib2.0-0t64 libpixman-1-0 libslirp0 libsdl2-2.0-0 tini python3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=assets /opt/qemu-assets /opt/qemu
 COPY --from=assets /opt/flash-micropython.bin /opt/flash-micropython.bin
 COPY --from=assets /opt/qemu_efuse.bin /opt/qemu_efuse.bin
 COPY --from=nspanel-fw /out/flash-nspanel.bin /opt/flash-nspanel.bin
+COPY patch_identity.py efuse.py /opt/
 COPY --chmod=755 run.sh /opt/run.sh
 WORKDIR /opt
 # run.sh picks the firmware/NIC/eFuse/NEXTION_TCP routing from the env:

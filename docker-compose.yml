@@ -5,6 +5,10 @@
 # run services/homeassistant/ha_setup.py once after `up`).
 # Web dashboard to manage the panel (Milestone 4, web-dashboard service below,
 # Stage 6; firmware uploads/selection from Stage 2 ride on it).
+# Extra independent panels from the dashboard (Milestone 5, Stage 7): the
+# dashboard creates per-device esp32+nextion containers from the same images
+# on this network (nextion-emulator-2/esp32-emulator-2 are NOT predefined;
+# use http://127.0.0.1:8090 -> "New panel").
 # Remaining services are placeholders below.
 services:
   nextion-emulator:
@@ -96,6 +100,10 @@ services:
         MQTT_PREFIX: "nspanel-emu"
         FIRMWARE_DIR: "/data/firmware"
         DOCKER_SOCK: "/var/run/docker.sock"
+        # Images the dashboard builds extra panels from (Stage 7); the
+        # lab network + firmware volume are discovered from its own inspect.
+        ESP32_IMAGE: "virtual-nspanel/esp32-emulator"
+        NEXTION_IMAGE: "virtual-nspanel/nextion-emulator"
      volumes:
         - firmware-store:/data/firmware
         - /var/run/docker.sock:/var/run/docker.sock

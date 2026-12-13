@@ -18,13 +18,34 @@ MAC = bytes.fromhex("246f28000001")
 MAC_OFFSET = 0x5D
 
 
-def make_efuse() -> bytes:
-    data = bytes.fromhex(EFUSE_HEX)
+def _rev8(b):
+    return int("{:08b}".format(b)[::-1], 2)
+
+
+def mac_crc(mac: bytes) -> int:
+    """ESP32 eFuse CUSTOM_MAC_CRC: reflected CRC-8 (poly 0x31, init 0) over
+    the 6 MAC bytes. Verified against the shipped image: the default MAC
+    24:6f:28:00:00:01 carries CRC 0x26 in the template above."""
+    crc, rp = 0, _rev8(0x31)
+    for b in mac:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ rp if crc & 1 else crc >> 1
+    return crc & 0xFF
+
+
+def make_efuse(mac: bytes = MAC) -> bytes:
+    data = bytearray(bytes.fromhex(EFUSE_HEX))
     assert len(data) == 124, len(data)
-    assert data[MAC_OFFSET : MAC_OFFSET + 6] == MAC
-    assert data[0x5C] == 0x26  # CUSTOM_MAC_CRC
     assert data[0x73] == 0x01  # custom-MAC version flag
-    return data
+    if mac == MAC:
+        assert bytes(data[MAC_OFFSET : MAC_OFFSET + 6]) == MAC
+        assert data[0x5C] == 0x26  # CUSTOM_MAC_CRC
+    else:
+        assert len(mac) == 6
+        data[MAC_OFFSET : MAC_OFFSET + 6] = mac
+        data[0x5C] = mac_crc(mac)
+    return bytes(data)
 
 
 def main(argv):

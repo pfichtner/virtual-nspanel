@@ -203,13 +203,16 @@ def add_esphome_entry(ha, token, host, port):
     raise SystemExit("esphome config flow did not finish in 8 steps")
 
 
-def find_device_id(ha, token, timeout=180):
+def find_device_id(ha, token, device_name="nspanel-emu", timeout=180):
     """Poll until the panel's device id can be resolved.
 
     HA 2026.x removed the REST device-registry list (websocket only), so
     resolve it through the template API's device_id() helper on the panel's
     Device Name sensor (present once the ESPHome entry is connected).
+    With several virtual panels, pick the sensor of the named device
+    (entity ids carry it slugified: sensor.nspanel_02_device_name).
     """
+    want = device_name.replace("-", "_")
     deadline = time.time() + timeout
     while time.time() < deadline:
         status, states = req("GET", ha + "/api/states", token=token)
@@ -218,7 +221,8 @@ def find_device_id(ha, token, timeout=180):
             cands = [s["entity_id"] for s in states
                      if s["entity_id"].startswith("sensor.")
                      and s["entity_id"].endswith("_device_name")]
-            entity = next((c for c in cands if "nspanel" in c), cands[0] if cands else None)
+            entity = (next((c for c in cands if want in c), None)
+                      or (cands[0] if cands and device_name == "nspanel-emu" else None))
         if entity:
             status, body = req("POST", ha + "/api/template", token=token, data={
                 "template": "{{ device_id('%s') }}" % entity})
@@ -231,13 +235,23 @@ def find_device_id(ha, token, timeout=180):
                      "(entry created but device offline? check panel logs)")
 
 
-def automation_yaml(device_id):
+def automation_identity(device_name):
+    """(entry id, alias) for one panel's blueprint automation. The primary
+    panel keeps the Milestone 3 id/alias; extra panels get their own."""
+    if device_name == "nspanel-emu":
+        return "nspanel_easy_virtual", AUTOMATION_ALIAS
+    slug = device_name.replace("-", "_")
+    return f"nspanel_easy_virtual_{slug}", f"NSPanel Easy (virtual {device_name})"
+
+
+def automation_yaml(device_id, device_name="nspanel-emu"):
+    entry_id, alias = automation_identity(device_name)
     return (
         "# Written by ha_setup.py (Milestone 3): the unmodified upstream\n"
         "# NSPanel-Easy blueprint (v2026.12.0, matching the firmware) bound\n"
         "# to the virtual panel's HA device.\n"
-        "- id: nspanel_easy_virtual\n"
-        f"  alias: {AUTOMATION_ALIAS}\n"
+        f"- id: {entry_id}\n"
+        f"  alias: {alias}\n"
         "  use_blueprint:\n"
         f"    path: {BLUEPRINT_PATH}\n"
         "    input:\n"
@@ -245,14 +259,43 @@ def automation_yaml(device_id):
     )
 
 
+def merge_automation(existing, entry_yaml, entry_id):
+    """automations.yaml content with this panel's entry replaced/appended
+    (other panels' entries survive a second ha_setup run). Entries are the
+    `- id: ...` blocks this script writes; anything before the first block
+    (comments) is kept only when appending to an empty/entry-less file."""
+    blocks, cur = [], None
+    for line in (existing or "").splitlines(keepends=True):
+        if line.startswith("- id: "):
+            if cur is not None:
+                blocks.append(cur)
+            cur = line
+        elif cur is not None:
+            cur += line
+    if cur is not None:
+        blocks.append(cur)
+    kept = [b for b in blocks if not b.startswith(f"- id: {entry_id}\n")
+            and not b.startswith(f"- id: {entry_id}\r")]
+    out = "".join(kept)
+    if out and not out.endswith("\n"):
+        out += "\n"
+    return out + entry_yaml
+
+
 def write_automation(args, device_id):
-    content = automation_yaml(device_id)
+    entry_id, _alias = automation_identity(args.device_name)
+    entry = automation_yaml(device_id, args.device_name)
     if args.config_dir:
         path = os.path.join(args.config_dir, "automations.yaml")
+        existing = open(path).read() if os.path.isfile(path) else ""
         with open(path, "w") as f:
-            f.write(content)
+            f.write(merge_automation(existing, entry, entry_id))
         print("wrote " + path)
     elif args.container:
+        r = subprocess.run(["docker", "exec", args.container, "cat",
+                            "/config/automations.yaml"], capture_output=True)
+        existing = r.stdout.decode() if r.returncode == 0 else ""
+        content = merge_automation(existing, entry, entry_id)
         r = subprocess.run(["docker", "exec", "-i", args.container, "sh", "-c",
                             "cat > /config/automations.yaml"],
                            input=content.encode(), capture_output=True)
@@ -265,14 +308,14 @@ def write_automation(args, device_id):
                          "can be written where Home Assistant reads it")
 
 
-def wait_automation_on(ha, token, timeout=90):
+def wait_automation_on(ha, token, alias=AUTOMATION_ALIAS, timeout=90):
     deadline = time.time() + timeout
     while time.time() < deadline:
         status, states = req("GET", ha + "/api/states", token=token)
         if status == 200:
             for s in states:
                 if s["entity_id"].startswith("automation.") and \
-                        s.get("attributes", {}).get("friendly_name") == AUTOMATION_ALIAS:
+                        s.get("attributes", {}).get("friendly_name") == alias:
                     if s["state"] == "on":
                         print(f"blueprint automation is on ({s['entity_id']})")
                         return
@@ -294,6 +337,9 @@ def main():
     ap.add_argument("--skip-mqtt", action="store_true",
                     help="do not configure HA's MQTT integration")
     ap.add_argument("--port", type=int, default=6053)
+    ap.add_argument("--device-name", default="nspanel-emu",
+                    help="ESPHome device name of the panel to bind (extra "
+                         "panels created in the dashboard, e.g. nspanel-02)")
     ap.add_argument("--username", default="lab")
     ap.add_argument("--password", default="virtual-nspanel")
     ap.add_argument("--name", default="Lab Admin")
@@ -310,13 +356,13 @@ def main():
     if not args.skip_mqtt:
         add_mqtt_entry(ha, token, args.mqtt_host, args.mqtt_port)
     add_esphome_entry(ha, token, args.host, args.port)
-    device_id = find_device_id(ha, token)
+    device_id = find_device_id(ha, token, args.device_name)
     write_automation(args, device_id)
     status, body = req("POST", ha + "/api/services/automation/reload",
                        token=token, data={})
     if status != 200:
         raise SystemExit(f"automation reload failed ({status}): {body}")
-    wait_automation_on(ha, token)
+    wait_automation_on(ha, token, automation_identity(args.device_name)[1])
     print("done: Home Assistant is bound to the virtual NSPanel via the "
           "unmodified NSPanel-Easy blueprint")
 

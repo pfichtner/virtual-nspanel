@@ -17,19 +17,28 @@ by hand:
     (the Viewer's recent-command list), MQTT traffic (a small built-in MQTT
     subscriber), hardware events (touches proxied here + relay changes on MQTT).
 
-Scope shortcut (documented in README.milestone4.md): one device. Create /
-delete / duplicate and per-device containers are Stage 7; the registry here is
-a single device dict so Stage 7 has one place to grow. The Docker socket is
-mounted read/write -- in this lab that is root-equivalent on the host, the
-same trust level as running the containers; set DASHBOARD_TOKEN to require a
-token for every page/API request.
+Multiple devices (Milestone 5, PRD Stage 7): a registry (devices.json on the
+firmware volume) holds one record per panel. The pre-existing Compose panel
+is the seeded legacy/primary device (managed by Compose, not deletable
+here); created panels get their own esp32+nextion containers (created via
+the Docker API on the same lab network, sharing the firmware volume),
+their own selected-<id>.env marker, ports, MAC seed and MQTT identity --
+the esp32 container's run.sh renames a per-device flash copy to the device
+name at first boot (patch_identity.py), which is what makes the identities
+distinct. The Docker socket is mounted read/write -- in this lab that is
+root-equivalent on the host, the same trust level as running the
+containers; set DASHBOARD_TOKEN to require a token for every page/API
+request.
 
 Env: PORT/DASHBOARD_PORT (8090), HOST (0.0.0.0), FIRMWARE_DIR (data/firmware
 next to this file), DOCKER_SOCK (/var/run/docker.sock),
 NEXTION_HTTP (http://nextion-emulator:8080), MQTT_HOST (mosquitto),
 MQTT_PORT (1883), DEVICE_NAME / MQTT_PREFIX (nspanel-emu),
 ESP32_CONTAINER / NEXTION_CONTAINER (plain-docker names; compose containers
-are found by compose service label when these are unset), DASHBOARD_TOKEN.
+are found by compose service label when these are unset), DASHBOARD_TOKEN,
+ESP32_IMAGE / NEXTION_IMAGE (images for created panels),
+LAB_NETWORK / FIRMWARE_VOLUME (overrides for discovery; default: inferred
+from this container's own inspect).
 """
 
 import hashlib
@@ -119,17 +128,26 @@ class FirmwareStore:
             self._save()
         return self.uploads[meta["sha256"]]
 
-    def list(self):
+    def marker_for(self, device_id=None, legacy=True):
+        """Marker path: the legacy panel keeps the Milestone 4 contract
+        (selected.env, read by run.sh by default); created devices get
+        selected-<id>.env, pointed at via the SELECTED_ENV container env."""
+        if device_id and not legacy:
+            return os.path.join(self.root, f"selected-{device_id}.env")
+        return self.marker_path
+
+    def list(self, device_id=None, legacy=True):
         return {"builtins": BUILTINS,
                 "uploads": sorted(self.uploads.values(), key=lambda m: m["uploaded_at"]),
-                "selected": self.selected()}
+                "selected": self.selected(device_id, legacy)}
 
-    def selected(self):
+    def selected(self, device_id=None, legacy=True):
         """Parsed marker, or the compose default when nothing was selected."""
         sel = {"kind": "builtin", "name": os.environ.get("ESP32_FIRMWARE", "nspanel")}
-        if os.path.isfile(self.marker_path):
+        path = self.marker_for(device_id, legacy)
+        if os.path.isfile(path):
             try:
-                for line in open(self.marker_path, encoding="utf-8"):
+                for line in open(path, encoding="utf-8"):
                     k, _, v = line.strip().partition("=")
                     if k and v:
                         sel[k.lower()] = v
@@ -137,25 +155,27 @@ class FirmwareStore:
                 pass
         return sel
 
-    def _write_marker(self, lines):
-        tmp = self.marker_path + ".tmp"
+    def _write_marker(self, lines, path):
+        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        os.replace(tmp, self.marker_path)
+        os.replace(tmp, path)
 
-    def select_builtin(self, name):
+    def select_builtin(self, name, device_id=None, legacy=True):
         if name not in BUILTIN_NAMES:
             raise ValueError(f"unknown builtin firmware {name!r}")
-        self._write_marker(["KIND=builtin", f"ESP32_FIRMWARE={name}"])
-        return self.selected()
+        self._write_marker(["KIND=builtin", f"ESP32_FIRMWARE={name}"],
+                           self.marker_for(device_id, legacy))
+        return self.selected(device_id, legacy)
 
-    def select_upload(self, sha256):
+    def select_upload(self, sha256, device_id=None, legacy=True):
         meta = self.uploads.get(sha256)
         if meta is None:
             raise ValueError(f"unknown firmware {sha256!r}")
         self._write_marker(["KIND=upload", "ESP32_FIRMWARE=custom",
-                            f"FILE={meta['file']}", f"OFFSET={meta['flash_address']}"])
-        return self.selected()
+                            f"FILE={meta['file']}", f"OFFSET={meta['flash_address']}"],
+                           self.marker_for(device_id, legacy))
+        return self.selected(device_id, legacy)
 
 
 # --- Docker Engine API over the unix socket (stdlib http.client + AF_UNIX) ---
@@ -199,60 +219,187 @@ class DockerClient:
         finally:
             conn.close()
 
-    def containers(self):
-        """{service: {id, name, state}} for our compose/plain containers."""
+    def containers_by_name(self):
+        """{container_name: {id, name, state, labels}} for every container."""
         if not self.available:
             return {}
         try:
             _, body = self._req("GET", "/containers/json?all=1")
-            found = {}
+            out = {}
             for c in json.loads(body):
-                svc = c.get("Labels", {}).get("com.docker.compose.service")
                 names = [n.lstrip("/") for n in c.get("Names", [])]
-                if svc in ("esp32-emulator", "nextion-emulator") and names:
-                    found[svc] = {"id": c["Id"][:12], "name": names[0],
-                                  "state": c.get("State", "unknown")}
-                else:
-                    for s, n in self.name_map.items():
-                        if n.strip("/") in names:
-                            found[s] = {"id": c["Id"][:12], "name": n,
-                                        "state": c.get("State", "unknown")}
-            return found
+                if names:
+                    out[names[0]] = {"id": c["Id"][:12], "name": names[0],
+                                     "state": c.get("State", "unknown"),
+                                     "labels": c.get("Labels", {})}
+            return out
         except Exception:
             return {}
+
+    def containers(self):
+        """{service: {id, name, state}} for our compose/plain containers
+        (the legacy single-panel mapping, kept for the primary device)."""
+        found = {}
+        for name, e in self.containers_by_name().items():
+            lite = {"id": e["id"], "name": e["name"], "state": e["state"]}
+            svc = e["labels"].get("com.docker.compose.service")
+            if svc in ("esp32-emulator", "nextion-emulator") and svc not in found:
+                found[svc] = lite
+                continue
+            for s, n in self.name_map.items():
+                if n.strip("/") == name and s not in found:
+                    found[s] = lite
+        return found
+
+    def resolve(self, device):
+        """{role-service: entry} for one registry device (present only)."""
+        if device.get("legacy"):
+            c = self.containers()
+            return {svc: c[svc] for svc in ("esp32-emulator", "nextion-emulator") if svc in c}
+        by_name = self.containers_by_name()
+        out = {}
+        for svc, key in (("esp32-emulator", "esp32_container"),
+                         ("nextion-emulator", "nextion_container")):
+            e = by_name.get(device.get(key) or "")
+            if e:
+                out[svc] = {"id": e["id"], "name": e["name"], "state": e["state"]}
+        return out
 
     def _id(self, service):
         c = self.containers().get(service)
         return c["id"] if c else None
 
-    def action(self, act):
-        """act: start|stop|reboot|reset -> (applied_to_services) or raise."""
-        services = {"start": ["esp32-emulator", "nextion-emulator"],
-                    "stop": ["esp32-emulator", "nextion-emulator"],
-                    "reboot": ["esp32-emulator"],
-                    "reset": ["esp32-emulator", "nextion-emulator"]}[act]
+    def _act_on(self, cid, act, label):
+        verb = {"start": "/start", "stop": "/stop?t=5",
+                "reboot": "/restart?t=5", "reset": "/restart?t=5"}[act]
+        status, body = self._req("POST", f"/containers/{cid}{verb}")
+        if status not in (204, 304):
+            raise RuntimeError(f"{act} {label} failed: HTTP {status} {body[:200]!r}")
+
+    def action(self, act, device=None):
+        """act: start|stop|reboot|reset -> (applied_to) or raise. Legacy
+        devices act by compose service name; created devices by container
+        name (reboot = esp32 only, as before)."""
+        roles = {"start": ["esp32-emulator", "nextion-emulator"],
+                 "stop": ["esp32-emulator", "nextion-emulator"],
+                 "reboot": ["esp32-emulator"],
+                 "reset": ["esp32-emulator", "nextion-emulator"]}[act]
         done = []
-        for svc in services:
-            cid = self._id(svc)
-            if not cid:
-                continue
-            verb = {"start": "/start", "stop": "/stop?t=5",
-                    "reboot": "/restart?t=5", "reset": "/restart?t=5"}[act]
-            status, body = self._req("POST", f"/containers/{cid}{verb}")
-            if status in (204, 304):
-                done.append(svc)
-            else:
-                raise RuntimeError(f"{act} {svc} failed: HTTP {status} {body[:200]!r}")
+        if device and not device.get("legacy"):
+            by_name = self.containers_by_name()
+            names = {"esp32-emulator": device.get("esp32_container"),
+                     "nextion-emulator": device.get("nextion_container")}
+            for svc in roles:
+                e = by_name.get(names[svc] or "")
+                if e:
+                    self._act_on(e["id"], act, names[svc])
+                    done.append(names[svc])
+        else:
+            for svc in roles:
+                cid = self._id(svc)
+                if cid:
+                    self._act_on(cid, act, svc)
+                    done.append(svc)
         if not done:
-            raise RuntimeError("no matching container found (compose service label or *_CONTAINER env)")
+            raise RuntimeError("no matching container found (compose service label, *_CONTAINER env, or device containers)")
         return done
 
     def logs(self, service, tail=200):
         cid = self._id(service)
         if not cid:
             raise RuntimeError(f"container for {service} not found")
+        return self._logs(cid, tail)
+
+    def logs_for(self, container_name, tail=200):
+        e = self.containers_by_name().get(container_name or "")
+        if not e:
+            raise RuntimeError(f"container {container_name!r} not found")
+        return self._logs(e["id"], tail)
+
+    def _logs(self, cid, tail):
         _, body = self._req("GET", f"/containers/{cid}/logs?stdout=true&stderr=true&tail={int(tail)}")
         return demux_docker_logs(body)
+
+    # --- container lifecycle for created devices (Stage 7) ---
+    def inspect(self, ref):
+        if not self.available or not ref:
+            return None
+        try:
+            status, body = self._req("GET", f"/containers/{ref}/json")
+            return json.loads(body) if status == 200 else None
+        except Exception:
+            return None
+
+    def create_container(self, name, image, cmd=None, env=None, labels=None,
+                         binds=None, ports=None, network=None, stdin=False):
+        """Create + start one container; ports maps container->host port."""
+        body = {"Image": image, "Env": env or [], "Labels": labels or {},
+                "ExposedPorts": {f"{p}/tcp": {} for p in (ports or {})},
+                "HostConfig": {
+                    "Binds": binds or [],
+                    "PortBindings": {f"{p}/tcp": [{"HostPort": str(h)}]
+                                     for p, h in (ports or {}).items()},
+                    "StdinOpen": bool(stdin)}}
+        if cmd:
+            body["Cmd"] = cmd
+        if network:
+            body["NetworkingConfig"] = {"EndpointsConfig": {network: {"Aliases": [name]}}}
+        status, resp = self._req_json("POST", f"/containers/create?name={urllib.parse.quote(name)}", body)
+        if status not in (201,):
+            raise RuntimeError(f"create {name} failed: HTTP {status} {str(resp)[:200]}")
+        cid = resp.get("Id") if isinstance(resp, dict) else None
+        status, resp = self._req("POST", f"/containers/{cid}/start")
+        if status not in (204, 304):
+            raise RuntimeError(f"start {name} failed: HTTP {status} {resp[:200]!r}")
+        return cid
+
+    def _req_json(self, method, path, payload):
+        conn = _UnixHTTPConnection(self.sock_path)
+        try:
+            conn.request(method, path, body=json.dumps(payload).encode(),
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            raw = resp.read()
+            try:
+                return resp.status, json.loads(raw or b"{}")
+            except ValueError:
+                return resp.status, raw.decode("utf-8", "ignore")
+        finally:
+            conn.close()
+
+    def remove_container(self, name):
+        e = self.containers_by_name().get(name or "")
+        if not e:
+            return False
+        self._req("DELETE", f"/containers/{e['id']}?force=true&v=false")
+        return True
+
+    def discover_network(self, explicit=None):
+        """Lab network name: explicit env, else this container's own network
+        (self-inspect by hostname), else any known container's network."""
+        if explicit:
+            return explicit
+        info = self.inspect(socket.gethostname())
+        nets = list(((info or {}).get("NetworkSettings") or {}).get("Networks") or {})
+        if nets:
+            return nets[0]
+        for e in self.containers_by_name().values():
+            info = self.inspect(e["id"])
+            nets = list(((info or {}).get("NetworkSettings") or {}).get("Networks") or {})
+            if nets:
+                return nets[0]
+        return None
+
+    def discover_volume(self, explicit=None, dest="/data/firmware"):
+        """Firmware volume name: explicit env, else this container's mount
+        at `dest` (self-inspect), else None (caller raises loudly)."""
+        if explicit:
+            return explicit
+        info = self.inspect(socket.gethostname())
+        for m in (info or {}).get("Mounts") or []:
+            if m.get("Destination") == dest and m.get("Name"):
+                return m["Name"]
+        return None
 
 
 # --- minimal MQTT 3.1.1 subscriber (subscribe-only; no paho dependency) ---
@@ -315,9 +462,9 @@ def mqtt_parse_publish(packet):
 class MqttSubscriber(threading.Thread):
     """Publishes what it hears into `dash` (values + recent ring + relay events)."""
 
-    def __init__(self, dash, host, port, prefix):
+    def __init__(self, dash, host, port, topic="#"):
         super().__init__(daemon=True)
-        self.dash, self.host, self.port, self.prefix = dash, host, port, prefix
+        self.dash, self.host, self.port, self.topic = dash, host, port, topic
 
     def run(self):
         while not self.dash.closed:
@@ -348,7 +495,7 @@ class MqttSubscriber(threading.Thread):
                 buf += chunk
                 continue
             if pkt[0] & 0xF0 == 0x20:                       # CONNACK
-                s.sendall(mqtt_subscribe_packet(1, self.prefix + "/#"))
+                s.sendall(mqtt_subscribe_packet(1, self.topic))
                 with dash.lock:
                     dash.mqtt_connected = True
             elif pkt[0] & 0xF0 == 0x30:                     # PUBLISH
@@ -357,16 +504,120 @@ class MqttSubscriber(threading.Thread):
         s.close()
 
 
+# --- device registry (Stage 7) ---
+DEVICE_NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$")
+PORT_BASES = {"api": 6053, "viewer": 8080, "uart": 5000}
+
+
+def valid_device_name(name):
+    return bool(name) and len(name) <= 24 and DEVICE_NAME_RE.match(name) is not None
+
+
+class DeviceRegistry:
+    """Persisted panel list (devices.json on the firmware volume). The first
+    device is always the legacy/primary panel; created panels follow."""
+
+    def __init__(self, path, legacy):
+        self.path = path
+        self._lock = threading.Lock()
+        self.devices = []
+        if path and os.path.isfile(path):
+            try:
+                self.devices = json.load(open(path, encoding="utf-8")).get("devices", [])
+            except (ValueError, OSError):
+                self.devices = []
+        if not any(d.get("id") == legacy["id"] for d in self.devices):
+            self.devices.insert(0, legacy)
+
+    def _save(self):
+        if not self.path:
+            return
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"devices": self.devices}, f, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
+
+    def list(self):
+        return list(self.devices)
+
+    def primary(self):
+        return self.devices[0]
+
+    def get(self, device_id):
+        if not device_id:
+            return self.primary()
+        for d in self.devices:
+            if d.get("id") == device_id:
+                return d
+        raise ValueError(f"unknown device {device_id!r}")
+
+    def add(self, device):
+        with self._lock:
+            self.devices.append(device)
+            self._save()
+
+    def remove(self, device_id):
+        with self._lock:
+            self.devices = [d for d in self.devices if d["id"] != device_id]
+            self._save()
+
+    def set_firmware(self, device_id, spec):
+        with self._lock:
+            self.get(device_id)["firmware"] = spec
+            self._save()
+
+    def alloc_port(self, kind):
+        used = {d.get("ports", {}).get(kind) for d in self.devices}
+        n = PORT_BASES[kind]
+        while n in used:
+            n += 1
+        return n
+
+    def alloc_seed(self):
+        used = {d.get("mac_seed", 1) for d in self.devices}
+        n = 2
+        while n in used:
+            n += 1
+        return n
+
+    def auto_name(self):
+        used = {d["id"] for d in self.devices}
+        n = 2
+        while f"nspanel-{n:02d}" in used:
+            n += 1
+        return f"nspanel-{n:02d}"
+
+
 # --- shared dashboard state ---
 class Dashboard:
     def __init__(self, firmware_dir, docker=None, nextion_http="http://nextion-emulator:8080",
                  mqtt_prefix="nspanel-emu", token=None, enable_mqtt=False,
-                 mqtt_host="mosquitto", mqtt_port=1883):
+                 mqtt_host="mosquitto", mqtt_port=1883,
+                 esp32_image="virtual-nspanel/esp32-emulator",
+                 nextion_image="virtual-nspanel/nextion-emulator",
+                 lab_network=None, firmware_volume=None):
         self.store = FirmwareStore(firmware_dir)
         self.docker = docker
         self.nextion_http = nextion_http.rstrip("/")
         self.prefix = mqtt_prefix
         self.token = token
+        self.esp32_image = esp32_image
+        self.nextion_image = nextion_image
+        self.lab_network = lab_network
+        self.firmware_volume = firmware_volume
+        name_map = docker.name_map if docker else {}
+        sel = self.store.selected()
+        legacy_fw = ({"kind": "upload", "sha256": sel.get("file", "")[:-4]}
+                     if sel.get("kind") == "upload" and sel.get("file", "").endswith(".bin")
+                     else {"kind": "builtin", "name": sel.get("esp32_firmware", "nspanel")})
+        legacy = {"id": mqtt_prefix, "name": mqtt_prefix, "legacy": True, "mac_seed": 1,
+                  "esp32_container": name_map.get("esp32-emulator"),
+                  "nextion_container": name_map.get("nextion-emulator"),
+                  "ports": {"api": 6053, "viewer": 8080, "uart": 5000},
+                  "firmware": legacy_fw,
+                  "created_at": datetime.now(timezone.utc).isoformat()}
+        self.registry = DeviceRegistry(os.path.join(firmware_dir, "devices.json"), legacy)
+        self._device_lock = threading.Lock()
         self.lock = threading.Lock()
         self.closed = False
         self.mqtt_connected = False
@@ -376,61 +627,199 @@ class Dashboard:
         self._relay_prev = {}
         self.subscriber = None
         if enable_mqtt:
-            self.subscriber = MqttSubscriber(self, mqtt_host, mqtt_port, mqtt_prefix)
+            self.subscriber = MqttSubscriber(self, mqtt_host, mqtt_port, "#")
             self.subscriber.start()
 
+    # --- devices (Stage 7) ---
+    def get_device(self, device_id=None):
+        return self.registry.get(device_id)
+
+    def nextion_base(self, device=None):
+        if device is None or device.get("legacy"):
+            return self.nextion_http
+        return f"http://{device['nextion_container']}:8080"
+
+    def _validate_firmware_spec(self, spec):
+        if spec.get("kind") == "upload":
+            if spec.get("sha256") not in self.store.uploads:
+                raise ValueError(f"unknown firmware {spec.get('sha256')!r}")
+        elif spec.get("name", "nspanel") not in BUILTIN_NAMES:
+            raise ValueError(f"unknown builtin firmware {spec.get('name')!r}")
+        return {"kind": spec.get("kind", "builtin"), "name": spec.get("name", "nspanel"),
+                "sha256": spec.get("sha256")}
+
+    def create_device(self, name=None, firmware=None):
+        if not self.docker or not self.docker.available:
+            raise RuntimeError("docker unavailable: cannot create device containers")
+        with self._device_lock:
+            name = name or self.registry.auto_name()
+            if not valid_device_name(name):
+                raise ValueError(f"invalid device name {name!r} (want [a-z0-9_-], <=24 chars)")
+            if any(d["id"] == name for d in self.registry.list()):
+                raise ValueError(f"device {name!r} already exists")
+            spec = self._validate_firmware_spec(firmware or {"kind": "builtin", "name": "nspanel"})
+            if spec["kind"] == "builtin" and spec["name"] == "nspanel" and len(name) > 11:
+                raise ValueError(f"device name {name!r} is longer than the baked-in "
+                                 "'nspanel-emu' (11 chars): the in-place flash rename "
+                                 "needs same-or-shorter names for builtin firmware")
+            network = self.docker.discover_network(self.lab_network)
+            if not network:
+                raise RuntimeError("cannot discover the lab network (no LAB_NETWORK env and "
+                                   "own-container inspect failed); set LAB_NETWORK")
+            volume = self.docker.discover_volume(self.firmware_volume)
+            if not volume:
+                raise RuntimeError("cannot discover the firmware volume (no FIRMWARE_VOLUME "
+                                   "env and no mount at /data/firmware); set FIRMWARE_VOLUME")
+            esp_name, nxt_name = f"vnp-{name}-esp32", f"vnp-{name}-nextion"
+            ports = {k: self.registry.alloc_port(k) for k in PORT_BASES}
+            seed = self.registry.alloc_seed()
+            labels = {"virtual-nspanel.device": name}
+            created = []
+            try:
+                self.docker.create_container(
+                    nxt_name, self.nextion_image,
+                    cmd=["python3", "-u", "run_emulator.py", "--host", "0.0.0.0",
+                         "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi"],
+                    labels={**labels, "virtual-nspanel.role": "nextion"},
+                    ports={5000: ports["uart"], 8080: ports["viewer"]}, network=network)
+                created.append(nxt_name)
+                # Marker first: the esp32 container reads it at start.
+                if spec["kind"] == "upload":
+                    self.store.select_upload(spec["sha256"], device_id=name, legacy=False)
+                    fw_env = "custom"
+                else:
+                    self.store.select_builtin(spec["name"], device_id=name, legacy=False)
+                    fw_env = spec["name"]
+                self.docker.create_container(
+                    esp_name, self.esp32_image,
+                    env=[f"ESP32_FIRMWARE={fw_env}",
+                         f"SELECTED_ENV=/firmware/selected-{name}.env",
+                         f"DEVICE_ID={name}", f"DEVICE_NAME={name}",
+                         f"DEVICE_MAC_SEED={seed}", f"NEXTION_TCP={nxt_name}:5000"],
+                    labels={**labels, "virtual-nspanel.role": "esp32"},
+                    binds=[f"{volume}:/firmware"], ports={6053: ports["api"]},
+                    network=network, stdin=True)
+                created.append(esp_name)
+            except Exception:
+                for cname in created:
+                    try:
+                        self.docker.remove_container(cname)
+                    except Exception:
+                        pass
+                marker = self.store.marker_for(name, legacy=False)
+                if os.path.isfile(marker):
+                    os.remove(marker)
+                raise
+            device = {"id": name, "name": name, "legacy": False, "mac_seed": seed,
+                      "esp32_container": esp_name, "nextion_container": nxt_name,
+                      "ports": ports, "firmware": {"kind": spec["kind"],
+                      **({"name": spec["name"]} if spec["kind"] == "builtin" else {"sha256": spec["sha256"]})},
+                      "created_at": datetime.now(timezone.utc).isoformat()}
+            self.registry.add(device)
+            return device
+
+    def duplicate_device(self, source_id, name=None):
+        src = self.registry.get(source_id)
+        return self.create_device(name, dict(src.get("firmware") or {"kind": "builtin", "name": "nspanel"}))
+
+    def delete_device(self, device_id):
+        with self._device_lock:
+            device = self.registry.get(device_id)
+            if device.get("legacy"):
+                raise ValueError("the primary device is managed by Compose / the host "
+                                 "docker run; delete it there, not from the dashboard")
+            if not self.docker or not self.docker.available:
+                raise RuntimeError("docker unavailable: cannot delete device containers")
+            for cname in (device.get("esp32_container"), device.get("nextion_container")):
+                self.docker.remove_container(cname)
+            for fname in (f"selected-{device_id}.env", f"flash-{device_id}.bin",
+                          f"efuse-{device_id}.bin"):
+                path = os.path.join(self.store.root, fname)
+                if os.path.isfile(path):
+                    os.remove(path)
+            self.registry.remove(device_id)
+            return device_id
+
+    def device_summaries(self):
+        out = []
+        for d in self.registry.list():
+            containers = self.docker.resolve(d) if self.docker else {}
+            out.append({**{k: d.get(k) for k in ("id", "name", "legacy", "mac_seed", "ports", "firmware")},
+                        "esp32_container": d.get("esp32_container"),
+                        "nextion_container": d.get("nextion_container"),
+                        "running": containers.get("esp32-emulator", {}).get("state") == "running",
+                        "containers": containers})
+        return out
+
     def record_mqtt(self, topic, payload):
+        dev_prefix = topic.split("/", 1)[0]
         with self.lock:
             self.mqtt_values[topic] = payload
             self.mqtt_recent.append({"time": time.strftime("%H:%M:%S"), "topic": topic, "payload": payload})
             del self.mqtt_recent[:-200]
-            m = re.match(re.escape(self.prefix) + r"/switch/([^/]+)/state$", topic)
-            if m and self._relay_prev.get(m.group(1)) != payload:
-                self._relay_prev[m.group(1)] = payload
-                self.hw_events.append({"time": time.strftime("%H:%M:%S"),
+            m = re.match(re.escape(dev_prefix) + r"/switch/([^/]+)/state$", topic)
+            key = (dev_prefix, m.group(1)) if m else None
+            if m and self._relay_prev.get(key) != payload:
+                self._relay_prev[key] = payload
+                self.hw_events.append({"time": time.strftime("%H:%M:%S"), "device": dev_prefix,
                                        "event": f"relay {m.group(1)} -> {payload}"})
                 del self.hw_events[:-100]
 
-    def record_touch(self, kind, x, y):
+    def record_touch(self, kind, x, y, device=None):
         with self.lock:
-            self.hw_events.append({"time": time.strftime("%H:%M:%S"),
+            self.hw_events.append({"time": time.strftime("%H:%M:%S"), "device": device,
                                    "event": f"touch {kind} ({x},{y})"})
             del self.hw_events[:-100]
 
-    def mqtt_state(self):
+    def mqtt_state(self, prefix=None):
+        prefix = prefix or self.prefix
         with self.lock:
             relays = {}
             for topic, payload in self.mqtt_values.items():
-                m = re.match(re.escape(self.prefix) + r"/switch/([^/]+)/state$", topic)
+                m = re.match(re.escape(prefix) + r"/switch/([^/]+)/state$", topic)
                 if m:
                     relays[m.group(1)] = payload
             return {"connected": self.mqtt_connected,
-                    "broker_topic": self.prefix,
-                    "availability": self.mqtt_values.get(self.prefix + "/status"),
-                    "current_page": self.mqtt_values.get(self.prefix + "/sensor/current_page/state"),
+                    "broker_topic": prefix,
+                    "availability": self.mqtt_values.get(prefix + "/status"),
+                    "current_page": self.mqtt_values.get(prefix + "/sensor/current_page/state"),
                     "relays": relays,
-                    "recent": list(self.mqtt_recent[-50:])}
+                    "recent": [r for r in self.mqtt_recent if r["topic"].startswith(prefix + "/")][-50:]}
 
-    def display_state(self):
+    def display_state(self, base=None):
         """Viewer /state of the nextion emulator, or None when it is not up."""
         try:
-            with urllib.request.urlopen(self.nextion_http + "/state", timeout=3) as r:
+            with urllib.request.urlopen((base or self.nextion_http) + "/state", timeout=3) as r:
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except Exception:
             return None
 
-    def status(self):
-        containers = self.docker.containers() if self.docker else {}
-        page = self.display_state()
-        return {"device": self.prefix,
+    def status(self, device_id=None):
+        device = self.get_device(device_id)
+        containers = (self.docker.resolve(device) if self.docker else {}) or {}
+        if device.get("legacy") and not self.docker:
+            containers = {}
+        page = self.display_state(self.nextion_base(device))
+        return {"device": device["name"],
+                "device_id": device["id"],
+                "devices": self.device_summaries(),
                 "containers": containers,
                 "running": containers.get("esp32-emulator", {}).get("state") == "running",
-                "firmware": self.store.list(),
-                "mqtt": self.mqtt_state(),
+                "firmware": self.store.list(device["id"], device.get("legacy", False)),
+                "mqtt": self.mqtt_state(device["name"]),
                 "display": {"page": page.get("page") if page else None,
                             "uart_recent": page.get("commands", []) if page else [],
                             "errors": page.get("errors") if page else None},
                 "hardware_events": list(self.hw_events[-50:])}
+
+    def serial_text(self, service, device_id=None):
+        if not self.docker:
+            return "docker unavailable"
+        device = self.get_device(device_id)
+        if device.get("legacy"):
+            return self.docker.logs(service)
+        name = device.get("esp32_container" if service == "esp32-emulator" else "nextion_container")
+        return self.docker.logs_for(name)
 
 
 def parse_multipart(body, content_type):
@@ -464,6 +853,10 @@ button{margin:.15em} #screen{width:480px;max-width:100%;border:2px solid #444;cu
 </style>
 <h1>Virtual NSPanel Lab</h1>
 <section><h2>Panel <span id="st"></span></h2>
+ <p>Device: <select id="devsel" onchange="DEV=this.value;refresh()"></select>
+  <button onclick="devAct('create')">New panel</button>
+  <button onclick="devAct('duplicate')">Duplicate selected</button>
+  <button onclick="devAct('delete')">Delete selected</button> <span id="devmsg"></span></p>
  <div id="chips"></div>
  <p>Power:
   <button onclick="power('start')">Start</button>
@@ -487,22 +880,39 @@ button{margin:.15em} #screen{width:480px;max-width:100%;border:2px solid #444;cu
 <section><h2>Hardware events</h2><pre id="hw"></pre></section>
 <script>
 const $=id=>document.getElementById(id), J=(u,o)=>fetch(u,o).then(r=>r.json());
-async function power(a){await J('/api/power',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})});refresh();}
+let DEV='';
+const dq=()=>DEV?'device='+encodeURIComponent(DEV):'';
+const devBody=o=>DEV?{...o,device:DEV}:o;
+async function power(a){await J('/api/power',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({action:a}))});refresh();}
+async function devAct(act){
+ let r;
+ if(act==='create') r=await fetch('/api/devices',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+ else if(act==='duplicate') r=await fetch('/api/devices/'+encodeURIComponent(DEV)+'/duplicate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+ else r=await fetch('/api/devices/'+encodeURIComponent(DEV),{method:'DELETE'});
+ const b=await r.json().catch(()=>({}));
+ $('devmsg').textContent=r.status<300?(act==='delete'?'deleted '+DEV:'created '+(b.id||'')):'error '+(b.error||r.status);
+ if(r.status<300&&act!=='delete'){DEV=b.id||DEV;}
+ if(act==='delete'){DEV='';}
+ refresh();
+}
 $('up').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/firmware',{method:'POST',body:new FormData(e.target)});
   $('upmsg').textContent=r.status<300?'uploaded':'error '+(await r.json()).error;refresh();};
-async function select(body){await J('/api/firmware/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});refresh();}
+async function select(body){await J('/api/firmware/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody(body))});refresh();}
 function selectBuiltin(n){select({kind:'builtin',name:n});}
 function selectUpload(s){select({kind:'upload',sha256:s});}
 async function refresh(){
- const s=await J('/api/status').catch(()=>null); if(!s)return;
+ const s=await J('/api/status'+(dq()?'?'+dq():'' )).catch(()=>null); if(!s)return;
  $('st').textContent=s.device;
+ const sel=$('devsel'), cur=sel.value||DEV;
+ sel.innerHTML=(s.devices||[]).map(d=>`<option value="${d.id}">${d.name}${d.legacy?' (primary)':''}</option>`).join('');
+ sel.value=cur||s.device_id; DEV=sel.value;
  $('chips').innerHTML=['esp32: '+(s.containers['esp32-emulator']||{}).state,
    'nextion: '+(s.containers['nextion-emulator']||{}).state,
    'mqtt: '+(s.mqtt.connected?'connected':'down')+' avail='+s.mqtt.availability,
    'page: '+s.mqtt.current_page,'relays: '+JSON.stringify(s.mqtt.relays)]
    .map(x=>`<span class="chip">${x}</span>`).join(' ');
  $('pg').textContent='display page: '+s.display.page;
- $('screen').src='/display/frame.png?t='+Date.now();
+ $('screen').src='/display/frame.png?'+(dq()?dq()+'&':'')+'t='+Date.now();
  $('uart').textContent=(s.display.uart_recent||[]).join('\n');
  $('mqtt').textContent=s.mqtt.recent.map(m=>m.time+' '+m.topic+' '+m.payload).join('\n');
  $('hw').textContent=s.hardware_events.map(h=>h.time+' '+h.event).join('\n');
@@ -516,10 +926,10 @@ async function refresh(){
 }
 const img=$('screen');let down=false;
 function pos(e){const r=img.getBoundingClientRect();return{x:Math.round((e.clientX-r.left)*480/r.width),y:Math.round((e.clientY-r.top)*320/r.height)};}
-async function touch(kind,e){const p=pos(e);await fetch('/display/touch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,...p})}).catch(()=>{});refresh();}
+async function touch(kind,e){const p=pos(e);await fetch('/display/touch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({kind,...p}))}).catch(()=>{});refresh();}
 img.onpointerdown=e=>{down=true;touch('down',e)};img.onpointermove=e=>{if(down)touch('move',e)};
 img.onpointerup=e=>{down=false;touch('up',e)};
-setInterval(async()=>{ $('serial').textContent=await (await fetch('/api/serial?service=esp32-emulator')).text().catch(()=>''); },4000);
+setInterval(async()=>{ $('serial').textContent=await (await fetch('/api/serial?service=esp32-emulator'+(dq()?'&'+dq():'') )).text().catch(()=>''); },4000);
 refresh();setInterval(refresh,2000);
 </script>
 """
@@ -565,27 +975,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(401, {"error": "unauthorized; set the dash_token cookie via /login or Authorization: Bearer"})
         if q.path in ("/", ""):
             return self._send(200, PAGE, "text/html; charset=utf-8")
-        if q.path == "/api/status":
-            return self._send(200, dash.status())
-        if q.path == "/api/firmware":
-            return self._send(200, dash.store.list())
-        if q.path == "/api/mqtt":
-            return self._send(200, dash.mqtt_state())
-        if q.path == "/api/serial":
-            svc = urllib.parse.parse_qs(q.query).get("service", ["esp32-emulator"])[0]
-            if svc not in ("esp32-emulator", "nextion-emulator"):
-                return self._send(400, {"error": f"unknown service {svc!r}"})
-            try:
-                return self._send(200, dash.docker.logs(svc) if dash.docker else "docker unavailable", "text/plain; charset=utf-8")
-            except Exception as e:
-                return self._send(502, {"error": str(e)})
-        if q.path in ("/display/frame.png", "/display/state"):
-            return self._proxy(q.path[len("/display"):], "GET")
+        qs = urllib.parse.parse_qs(q.query)
+        dev = qs.get("device", [None])[0]
+        try:
+            if q.path == "/api/status":
+                return self._send(200, dash.status(dev))
+            if q.path == "/api/devices":
+                return self._send(200, {"devices": dash.device_summaries(),
+                                         "primary": dash.registry.primary()["id"]})
+            if q.path == "/api/firmware":
+                d = dash.get_device(dev)
+                return self._send(200, dash.store.list(d["id"], d.get("legacy", False)))
+            if q.path == "/api/mqtt":
+                return self._send(200, dash.mqtt_state(dash.get_device(dev)["name"]))
+            if q.path == "/api/serial":
+                svc = qs.get("service", ["esp32-emulator"])[0]
+                if svc not in ("esp32-emulator", "nextion-emulator"):
+                    return self._send(400, {"error": f"unknown service {svc!r}"})
+                try:
+                    return self._send(200, dash.serial_text(svc, dev), "text/plain; charset=utf-8")
+                except Exception as e:
+                    return self._send(502, {"error": str(e)})
+            if q.path in ("/display/frame.png", "/display/state"):
+                return self._proxy(q.path[len("/display"):], "GET", device_id=dev)
+        except ValueError as e:
+            return self._send(404, {"error": str(e)})
         return self._send(404, {"error": "not found"})
 
-    def _proxy(self, path, method, body=None):
+    def _proxy(self, path, method, body=None, device_id=None):
         dash = self.dash
-        req = urllib.request.Request(dash.nextion_http + path, data=body, method=method,
+        try:
+            base = dash.nextion_base(dash.get_device(device_id))
+        except ValueError as e:
+            return self._send(404, {"error": str(e)})
+        req = urllib.request.Request(base + path, data=body, method=method,
                                        headers={"Content-Type": "application/json"} if body else {})
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
@@ -616,24 +1039,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(201, dash.store.add(fname or "firmware.bin", data, offset))
             if q.path == "/api/firmware/select":
                 body = self._json_body()
+                d = dash.get_device(body.get("device"))
+                legacy = d.get("legacy", False)
                 if body.get("kind") == "upload":
-                    return self._send(200, dash.store.select_upload(body.get("sha256", "")))
-                return self._send(200, dash.store.select_builtin(body.get("name", "")))
+                    sel = dash.store.select_upload(body.get("sha256", ""), d["id"], legacy)
+                    dash.registry.set_firmware(d["id"], {"kind": "upload", "sha256": body.get("sha256", "")})
+                else:
+                    sel = dash.store.select_builtin(body.get("name", ""), d["id"], legacy)
+                    dash.registry.set_firmware(d["id"], {"kind": "builtin", "name": body.get("name", "")})
+                return self._send(200, sel)
             if q.path == "/api/power":
-                act = self._json_body().get("action", "")
+                body = self._json_body()
+                act = body.get("action", "")
                 if act not in ("start", "stop", "reboot", "reset"):
                     return self._send(400, {"error": f"unknown action {act!r}"})
                 if not dash.docker:
                     return self._send(503, {"error": "docker unavailable"})
-                return self._send(200, {"action": act, "applied": dash.docker.action(act)})
+                device = dash.get_device(body.get("device"))
+                return self._send(200, {"action": act, "device": device["id"],
+                                        "applied": dash.docker.action(act, device)})
+            if q.path == "/api/devices":
+                body = self._json_body()
+                return self._send(201, dash.create_device(body.get("name") or None,
+                                                           body.get("firmware")))
+            if q.path.startswith("/api/devices/") and q.path.endswith("/duplicate"):
+                dev_id = urllib.parse.unquote(q.path[len("/api/devices/"):-len("/duplicate")].strip("/"))
+                body = self._json_body()
+                return self._send(201, dash.duplicate_device(dev_id, body.get("name") or None))
             if q.path == "/display/touch":
                 body = self._json_body()
-                dash.record_touch(body.get("kind", "?"), body.get("x", 0), body.get("y", 0))
-                return self._proxy("/touch", "POST", json.dumps(body).encode())
+                dev_id = body.pop("device", None)
+                dash.record_touch(body.get("kind", "?"), body.get("x", 0), body.get("y", 0), dev_id)
+                return self._proxy("/touch", "POST", json.dumps(body).encode(), device_id=dev_id)
         except ValueError as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:
             return self._send(500, {"error": str(e)})
+        return self._send(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        dash = self.dash
+        q = urllib.parse.urlparse(self.path)
+        if not self._allowed():
+            return self._send(401, {"error": "unauthorized"})
+        if q.path.startswith("/api/devices/"):
+            dev_id = urllib.parse.unquote(q.path[len("/api/devices/"):].strip("/"))
+            try:
+                return self._send(200, {"deleted": dash.delete_device(dev_id)})
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            except Exception as e:
+                return self._send(500, {"error": str(e)})
         return self._send(404, {"error": "not found"})
 
 
@@ -665,13 +1121,18 @@ def main():
         token=os.environ.get("DASHBOARD_TOKEN") or None,
         enable_mqtt=True,
         mqtt_host=os.environ.get("MQTT_HOST", "mosquitto"),
-        mqtt_port=int(os.environ.get("MQTT_PORT", "1883")))
+        mqtt_port=int(os.environ.get("MQTT_PORT", "1883")),
+        esp32_image=os.environ.get("ESP32_IMAGE", "virtual-nspanel/esp32-emulator"),
+        nextion_image=os.environ.get("NEXTION_IMAGE", "virtual-nspanel/nextion-emulator"),
+        lab_network=os.environ.get("LAB_NETWORK") or None,
+        firmware_volume=os.environ.get("FIRMWARE_VOLUME") or None)
     port = int(os.environ.get("PORT") or os.environ.get("DASHBOARD_PORT", "8090"))
     host = os.environ.get("HOST", "0.0.0.0")
     srv = make_server(dash, host, port)
     print(f"Virtual NSPanel dashboard ({dash.prefix}) on http://{host}:{srv.server_address[1]}")
     print(f"docker={'up' if dash.docker.available else 'unavailable'} nextion={dash.nextion_http} "
-          f"mqtt={'mosquitto' if dash.subscriber else '-'} firmware={dash.store.root}")
+          f"mqtt={'mosquitto' if dash.subscriber else '-'} firmware={dash.store.root} "
+          f"devices={[d['id'] for d in dash.registry.list()]}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

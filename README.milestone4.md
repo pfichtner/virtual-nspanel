@@ -70,6 +70,8 @@ open http://127.0.0.1:8090                       # dashboard
   its selection marker / MQTT prefix / container names are all single-device.
   `shortcut: one hardcoded device, upgrade to a device registry +
   per-device marker/volume when Stage 7 gives each panel its own containers`.
+  (Superseded by Milestone 5 / Stage 7, README.milestone5.md: registry,
+  per-device containers/markers/flash, and per-device firmware identity.)
 - **Docker socket = host root.** The dashboard container can control any
   container on the host. That is the lab's existing trust level (you already
   run these containers), and `DASHBOARD_TOKEN` gates the HTTP side, but this
