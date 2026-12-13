@@ -9,9 +9,10 @@ proprietary Nextion OS and does NOT execute arbitrary compiled .TFT images
 from .hmi import Hmi, Page, Component
 from .nextion_core import NextionEmulator
 from .nextion_tools_adapter import NextionToolsAdapter, project_from_hmi
-from .uart_bridge import UartBridge
+from .uart_bridge import UartBridge, UartTap
 
 __all__ = [
      "Hmi", "Page", "Component",
      "NextionEmulator", "NextionToolsAdapter", "project_from_hmi", "UartBridge",
+     "UartTap",
 ]

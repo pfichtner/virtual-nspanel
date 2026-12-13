@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import http.server
+import json
 import os
 import sys
 import threading
@@ -24,17 +25,53 @@ from nspanel.hmi import Hmi
 STATE = {"emu": None, "bridge": None}
 
 
+def debug_payload(emu, bridge):
+    """Stage 8 UART-inspection snapshot (both engines record at the bridge).
+
+    Served on the inspection HTTP port in stand-in mode; in real-engine mode
+    the nextion-tools Viewer owns that port (its /state is the other UART
+    surface), so a sidecar server offers the same payload at --http+1.
+    """
+    return json.dumps({
+        "backend": getattr(emu, "backend", None),
+        "real": bool(getattr(emu, "real", False)),
+        "tap": bridge.tap_snapshot() if bridge is not None else None,
+    })
+
+
+class DebugHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        if urllib.parse.urlparse(self.path).path == "/debug.json":
+            body = debug_payload(STATE["emu"], STATE["bridge"]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+
 def render_page(emu):
     p = emu.hmi.pages.get(emu.hmi.current)
     rows = "".join(
         f"<tr><td>{c.name}</td><td>{c.type}</td><td>val={c.val}</td><td>{c.txt}</td></tr>"
          for c in p.components.values()
       )
+    tap = STATE["bridge"].tap_snapshot(1) if STATE.get("bridge") is not None else None
+    tap_line = (f"UART tap: rx {tap['rx_bytes']}B/{tap['rx_frames']}f "
+                f"tx {tap['tx_bytes']}B/{tap['tx_frames']}f errors {tap['tx_errors']}"
+                if tap else "UART tap: -")
     return (
         "<!doctype html><title>NSPanel emu</title>"
         f"<h1>NSPanel emu -- page {emu.hmi.current} ({p.name})</h1>"
         f"<p>res {emu.hmi.resolution} &middot; brightness {emu.brightness} "
         f"&middot; asleep {emu.asleep} &middot; flash {len(emu.tft_flash)} bytes</p>"
+        f"<p>{tap_line} &middot; <a href='/debug.json'>/debug.json</a></p>"
         "<table border=1 cellpadding=3>"
         "<tr><th>comp</th><th>type</th><th>val</th><th>txt</th></tr>"
         f"{rows}</table>"
@@ -51,6 +88,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         emu, bridge = STATE["emu"], STATE["bridge"]
         q = urllib.parse.urlparse(self.path)
+        if q.path == "/debug.json":
+            body = debug_payload(emu, bridge).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if q.path == "/touch":
             comp = urllib.parse.parse_qs(q.query).get("c", [""])[0]
             emu.touch(comp)
@@ -86,6 +131,9 @@ def main():
     ap.add_argument("--backend", choices=["auto", "tools", "core"], default="auto",
         help="auto: real nextion-tools Display if importable, else the core; "
              "tools: force the real engine; core: force the stand-in")
+    ap.add_argument("--debug-http", type=int, default=0,
+        help="port for the Stage 8 /debug.json sidecar (real-engine mode); "
+             "0 (default) = --http port + 1, -1 disables")
     ap.add_argument("--start-page", default="home",
         help="page to show on the real display after bring-up (real firmware "
                 "sends this after the boot splash); empty to stay on the splash")
@@ -127,6 +175,20 @@ def main():
             print(f"(real viewer unavailable: {e!r}; falling back to inspection table)")
             viewer = None
 
+    # Stage 8: with the real Viewer on --http, expose the bridge tap on a
+    # sidecar port (in-lab only; compose does not publish it, the dashboard
+    # reaches it by container DNS at viewer-port+1). Stand-in mode serves
+    # /debug.json on the inspection port itself (see Handler).
+    debug_httpd = None
+    if viewer is not None and a.debug_http != -1:
+        debug_port = a.debug_http or (a.http + 1)
+        try:
+            debug_httpd = http.server.ThreadingHTTPServer((a.host, debug_port), DebugHandler)
+            threading.Thread(target=debug_httpd.serve_forever, daemon=True).start()
+            print(f"UART tap debug on http://{a.host}:{debug_port}/debug.json")
+        except OSError as e:
+            print(f"(debug sidecar port {debug_port} unavailable: {e}; tap stays in-process)")
+
     httpd = None
     if viewer is None:
         try:
@@ -150,6 +212,8 @@ def main():
         bridge.close()
         if viewer is not None:
             viewer.close()
+        if debug_httpd is not None:
+            debug_httpd.shutdown()
         if httpd is not None:
             httpd.shutdown()
 

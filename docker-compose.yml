@@ -9,7 +9,10 @@
 # dashboard creates per-device esp32+nextion containers from the same images
 # on this network (nextion-emulator-2/esp32-emulator-2 are NOT predefined;
 # use http://127.0.0.1:8090 -> "New panel").
-# Remaining services are placeholders below.
+# Advanced debugging (Milestone 6, Stage 8) rides on the dashboard +
+# nextion-emulator above: /api/diagnostics, firmware snapshots and scenario
+# runs in the dashboard; the nextion UART tap sidecar is internal-only
+# (viewer port + 1, reached by the dashboard over lab DNS, not published).
 services:
   nextion-emulator:
      build: .

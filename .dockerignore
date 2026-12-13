@@ -1,0 +1,15 @@
+# Root build context is the nextion-emulator image (Dockerfile). Keep out
+# everything it never COPYs -- notably the Home Assistant runtime state that
+# a live run writes under services/homeassistant/config/ (root-owned, may be
+# unreadable here and must never enter an image context).
+.git
+__pycache__
+services/homeassistant/config/.storage
+services/homeassistant/config/.cloud
+services/homeassistant/config/.google
+services/homeassistant/config/deps
+services/homeassistant/config/tts
+services/homeassistant/config/.HA_VERSION
+services/homeassistant/config/home-assistant.log*
+services/homeassistant/config/home-assistant_v2.db*
+services/esp32-emulator/flash.bin
