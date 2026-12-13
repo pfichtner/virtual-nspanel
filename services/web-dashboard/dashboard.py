@@ -678,8 +678,11 @@ class Dashboard:
             try:
                 self.docker.create_container(
                     nxt_name, self.nextion_image,
+                    # --start-page "" like compose: boot splash first, so the
+                    # firmware's page change to home is reported to it.
                     cmd=["python3", "-u", "run_emulator.py", "--host", "0.0.0.0",
-                         "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi"],
+                         "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi",
+                         "--start-page", ""],
                     labels={**labels, "virtual-nspanel.role": "nextion"},
                     ports={5000: ports["uart"], 8080: ports["viewer"]}, network=network)
                 created.append(nxt_name)

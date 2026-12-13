@@ -21,7 +21,10 @@ services:
      # measured host bind mounts failing on overlay filesystems).
      # Load the real NSPanel (EU, NX4832F035) HMI into the real engine so 8080 shows
      # the live screen, not the inspection table. Drop --hmi-path for the stand-in Hmi.
-     command: ["python3", "-u", "run_emulator.py", "--host", "0.0.0.0", "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi"]
+     # --start-page "" : stay on the boot splash like real hardware, so the
+     # firmware's own "page home" produces the page-change report its
+     # Current Page sensor tracks (pre-jumping to home leaves it on "boot").
+     command: ["python3", "-u", "run_emulator.py", "--host", "0.0.0.0", "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi", "--start-page", ""]
      networks: [lab]
 
   # Milestone 1 Phase 3: MQTT broker for the emulated panel. Fixed lab IP so

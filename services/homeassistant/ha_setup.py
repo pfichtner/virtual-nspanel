@@ -186,7 +186,10 @@ def add_esphome_entry(ha, token, host, port):
             print(f"esphome config entry created: {step.get('title')} ({entry_id})")
             return entry_id
         if kind == "abort":
-            if step.get("reason") == "already_configured":
+            # HA 2026.12.x aborts a repeat flow as already_configured_updates
+            # (same host/mac, refreshing the stored entry), older as
+            # already_configured; both mean "reuse the existing entry".
+            if str(step.get("reason", "")).startswith("already_configured"):
                 print("panel already configured in Home Assistant; reusing it")
                 return None
             raise SystemExit(f"esphome config flow aborted: {step}")
@@ -203,6 +206,27 @@ def add_esphome_entry(ha, token, host, port):
     raise SystemExit("esphome config flow did not finish in 8 steps")
 
 
+def _is_mqtt_device(ha, token, entity):
+    """True if this entity's HA device is the MQTT-discovery duplicate.
+
+    The panel appears in HA twice once MQTT is configured: the ESPHome API
+    device (entities sensor.<name>_...) and a second device built from its
+    MQTT discovery messages (same entities, suffixed _2 once the ESPHome
+    ones exist). The blueprint triggers on `esphome.nspanel_easy` events,
+    which carry the *ESPHome* device id, so binding it to the MQTT device
+    (identifiers {('mqtt', <mac>)}) silently never triggers: the panel
+    requests settings forever and stays on its boot page. Which duplicate
+    is listed first in /api/states is a race (retained discovery messages
+    make the MQTT entities appear as soon as the broker is configured),
+    so prefer a candidate that is not MQTT-identified. An unreadable
+    identifiers attribute (older HA) counts as "not proven MQTT".
+    """
+    status, body = req("POST", ha + "/api/template", token=token, data={
+        "template": "{{ device_attr('%s', 'identifiers') }}" % entity})
+    raw = body.get("raw_text", "") if isinstance(body, dict) else ""
+    return status == 200 and ("'mqtt'" in raw or '"mqtt"' in raw)
+
+
 def find_device_id(ha, token, device_name="nspanel-emu", timeout=180):
     """Poll until the panel's device id can be resolved.
 
@@ -210,7 +234,9 @@ def find_device_id(ha, token, device_name="nspanel-emu", timeout=180):
     resolve it through the template API's device_id() helper on the panel's
     Device Name sensor (present once the ESPHome entry is connected).
     With several virtual panels, pick the sensor of the named device
-    (entity ids carry it slugified: sensor.nspanel_02_device_name).
+    (entity ids carry it slugified: sensor.nspanel_02_device_name), and
+    among that device's duplicates prefer the ESPHome API one over the
+    MQTT-discovery one (see _is_mqtt_device).
     """
     want = device_name.replace("-", "_")
     deadline = time.time() + timeout
@@ -218,11 +244,16 @@ def find_device_id(ha, token, device_name="nspanel-emu", timeout=180):
         status, states = req("GET", ha + "/api/states", token=token)
         entity = None
         if status == 200 and isinstance(states, list):
+            # The _2 duplicate does not end with _device_name, so match on
+            # containment: both the ESPHome and MQTT device_name sensors
+            # must be candidates for the preference in _is_mqtt_device.
             cands = [s["entity_id"] for s in states
                      if s["entity_id"].startswith("sensor.")
-                     and s["entity_id"].endswith("_device_name")]
-            entity = (next((c for c in cands if want in c), None)
-                      or (cands[0] if cands and device_name == "nspanel-emu" else None))
+                     and "_device_name" in s["entity_id"]]
+            matching = [c for c in cands if want in c] or \
+                (cands if device_name == "nspanel-emu" else [])
+            entity = next((c for c in matching
+                           if not _is_mqtt_device(ha, token, c)), None)
         if entity:
             status, body = req("POST", ha + "/api/template", token=token, data={
                 "template": "{{ device_id('%s') }}" % entity})

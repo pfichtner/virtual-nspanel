@@ -145,6 +145,19 @@ def test_real_engine():
     check("page change is silent at bkcmd=2", a.feed(b"page 1\xff\xff\xff") == b"")
     check("page change still took effect", a._display.page == "menu")
 
+     # scripts-off shim: with HMI code not running, a page change must emit
+     # the 0x66 current-page frame or the firmware's on_page never fires
+     # and its Current Page sensor stays on "boot" (see adapter docstring).
+    a = new_real()
+    a._scripts_off = True    # white-box: synthetic Project runs scripts fine
+    a.drain()                # baseline observation (starts on 'home')
+    out = a.feed(b"page 1\xff\xff\xff")
+    check("scripts-off shim emits 0x66 page report (menu id 1)",
+          out.endswith(b"\x66\x01\xff\xff\xff"), out.hex())
+    out = a.feed(b"page 1\xff\xff\xff")   # same page again: no change
+    check("scripts-off shim silent when page unchanged", b"\x66" not in out,
+          out.hex())
+
      # get -> 0x71 number-data frame, 4-byte little-endian value (0x32 = 50)
     out = a.feed(b"get slider0.val\xff\xff\xff")
     check("get emits 0x71 number-data frame", out[:1] == b"\x71", out.hex())

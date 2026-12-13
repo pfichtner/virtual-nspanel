@@ -66,6 +66,20 @@ def report_display_frames():
     out += b"\x92tft_version\x00" + REPORT_DISPLAY_TFT_VERSION.encode() + b"\x00\xff\xff\xff"
     out += b"\x93display_report\x00\x01\xff\xff\xff"
     return bytes(out)
+
+
+def page_report_frame(page_id):
+    """0x66 current-page frame (the reply to `sendme`, protocol.CURRENT_PAGE).
+
+    Scripts-off shim (Milestone 3 follow-up): with the real HMI's page-load
+    code not running, nothing tells the firmware that an MCU `page` command
+    changed the page -- ESPHome's on_page only fires on a 0x66 frame, so
+    its Current Page sensor stays on "boot" forever even though the
+    display sits on "home" after wake-up. Mirrors report_display_frames:
+    emit what the shipped HMI's scripts would have sent, only when scripts
+    are off (with scripts on, the HMI's own sendme replies itself).
+    """
+    return b"\x66" + bytes([page_id]) + b"\xff\xff\xff"
 STRING_ATTRS = frozenset({"objname", "txt", "path", "from", "val0", "val1"})
 _DATA_START = 0x1000
 
@@ -243,6 +257,7 @@ class NextionToolsAdapter:
         self._display = None
         self._scripts_off = False
         self._feed_tail = b""
+        self._last_page_reported = None   # scripts-off 0x66 shim baseline
         self._touch_log = []
         self.backend = "nextion-core"
         self.reason = ""
@@ -302,13 +317,38 @@ class NextionToolsAdapter:
                     self._transport.send(report_display_frames())
                     print("[nextion] answered 'call report_display' "
                           "(scripts off shim)", flush=True)
-            return self._pump()
+            return self._with_page_report(self._pump())
         return self._core.feed(data)
 
     def drain(self):
         if self.real:
-            return self._pump()
+            return self._with_page_report(self._pump())
         return self._core.drain()
+
+    def _with_page_report(self, data):
+        """Append a 0x66 frame if the engine's page changed (scripts off).
+
+        The first observation only sets the baseline: a page jumped to
+        before any firmware is connected (run_emulator --start-page) must
+        not emit a stale report, and the firmware's own `sendme` at setup
+        already syncs it from there.
+        """
+        if not (self.real and self._scripts_off):
+            return data
+        page = self._display.page
+        if not page or page == self._last_page_reported:
+            return data
+        first = self._last_page_reported is None
+        self._last_page_reported = page
+        if first:
+            return data
+        try:
+            pid = self._display.page_id(page)
+        except Exception:
+            return data
+        print("[nextion] page changed -> %r (id %d); 0x66 shim" % (page, pid),
+              flush=True)
+        return data + page_report_frame(pid)
 
     def _pump(self):
         try:
