@@ -3,6 +3,8 @@
 # image is provided for spec-compliance / later deployment, not run here.
 FROM python:3.11-slim
 WORKDIR /app
+COPY requirements.txt /app/
+RUN pip install --no-cache-dir -r requirements.txt
 COPY nspanel/ /app/nspanel/
 COPY run_emulator.py serial_test.py /app/
 EXPOSE 5000 8080
