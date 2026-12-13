@@ -23,5 +23,9 @@ services/homeassistant/config/deps/
 services/homeassistant/config/tts/
 services/homeassistant/config/__pycache__/
 services/homeassistant/config/.HA_VERSION
+services/homeassistant/config/.ha_run.lock
 services/homeassistant/config/home-assistant.log*
 services/homeassistant/config/home-assistant_v2.db*
+# Stock HA-core script blueprints HA auto-creates on startup (the only
+# vendored blueprint is blueprints/automation/edwardtfn/).
+services/homeassistant/config/blueprints/script/
