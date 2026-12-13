@@ -9,6 +9,10 @@ displays/tft/*.tft
 # Generated ESP32 flash image (rebuilt by services/esp32-emulator/merge_flash.py).
 services/esp32-emulator/flash.bin
 
+# Web dashboard runtime state when run on the host (in Docker it is the
+# firmware-store volume; see services/web-dashboard/dashboard.py).
+services/web-dashboard/data/
+
 # Home Assistant runtime state written into the compose config dir
 # (the tracked skeleton is configuration.yaml, automations.yaml placeholder
 # and blueprints/).

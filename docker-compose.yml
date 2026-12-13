@@ -3,6 +3,8 @@
 # (Milestone 1 Phases 1-4), firmware <-> real-HMI integration (Milestone 2),
 # Home Assistant bound to the panel (Milestone 3, homeassistant service below;
 # run services/homeassistant/ha_setup.py once after `up`).
+# Web dashboard to manage the panel (Milestone 4, web-dashboard service below,
+# Stage 6; firmware uploads/selection from Stage 2 ride on it).
 # Remaining services are placeholders below.
 services:
   nextion-emulator:
@@ -47,6 +49,8 @@ services:
         - "6053:6053"     # ESPHome native API, forwarded out of QEMU slirp
                           # (run.sh hostfwd) so HA can dial the panel; the
                           # homeassistant service uses the lab DNS name instead
+     volumes:
+        - firmware-store:/firmware   # dashboard uploads + selected.env; writable: QEMU opens flash rw (otadata/NVS)
      depends_on:
         - mosquitto
         - nextion-emulator
@@ -72,6 +76,38 @@ services:
         - mosquitto
      networks: [lab]
 
+  # Milestone 4 (Stage 6): web management dashboard. One stdlib service that
+  # also does device-manager's job for the single panel (Stage 7 grows it to
+  # many): container start/stop/reboot and serial logs via the Docker socket,
+  # firmware upload/selection on the shared firmware-store volume (the esp32
+  # service mounts it read-only and applies selected.env on (re)start), the
+  # live display proxied from nextion-emulator, and an MQTT subscriber for
+  # availability/relays/traffic. Open http://127.0.0.1:8090 after `up`.
+  # shortcut: docker.sock mount is root-equivalent on the host; set
+  # DASHBOARD_TOKEN in the environment to require a token (see dashboard.py).
+  web-dashboard:
+     build: ./services/web-dashboard
+     image: virtual-nspanel/web-dashboard
+     ports:
+        - "8090:8090"
+     environment:
+        NEXTION_HTTP: "http://nextion-emulator:8080"
+        MQTT_HOST: "mosquitto"
+        MQTT_PREFIX: "nspanel-emu"
+        FIRMWARE_DIR: "/data/firmware"
+        DOCKER_SOCK: "/var/run/docker.sock"
+     volumes:
+        - firmware-store:/data/firmware
+        - /var/run/docker.sock:/var/run/docker.sock
+     depends_on:
+        - esp32-emulator
+        - nextion-emulator
+        - mosquitto
+     networks: [lab]
+
+volumes:
+  firmware-store:
+
 networks:
   lab:
      driver: bridge
@@ -82,7 +118,3 @@ networks:
     # --- placeholders (future stages) ---
     # hardware-bridge:    # Stage 3 -- relays, buttons, GPIO
     #   build: ./services/hardware-bridge
-    # device-manager:     # Stage 6 -- create/start/stop/reboot devices
-    #   build: ./services/device-manager
-    # web-dashboard:      # Stage 6 -- management UI
-    #   build: ./services/web-dashboard
