@@ -13,6 +13,7 @@ Usage:
 import argparse
 import http.server
 import os
+import sys
 import threading
 import time
 import urllib.parse
@@ -70,6 +71,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(line_buffering=True)  # startup lines visible under `docker logs`
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="Nextion emulator + UART bridge")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5000, help="UART bridge TCP port")

@@ -235,9 +235,19 @@ class NextionToolsAdapter:
         tr = _InProcessTransport()
         try:
             disp = Display(tr, hmi=project, scripts=True)
-        except UnsupportedCode:
-            # the HMI's code uses an instruction the interpreter can't run: load the
+        except UnsupportedCode as e:
+            # The HMI's code uses instructions the interpreter can't run: load the
             # structure and skip the code (as the docs suggest) rather than drop the HMI.
+            # Degraded, not silent: say how much was skipped (measured on the real
+            # NSPanel HMI: 145 events, including Program.s, so its globals and
+            # `call report_display` do not run -- see README.milestone2.md).
+            msg = str(e)
+            try:
+                count = int(msg.split()[0])
+            except (ValueError, IndexError):
+                count = msg.count(" line ")
+            self.reason = "HMI scripts off: %d events unsupported by the interpreter" % count
+            print("[nextion-tools] %s; structure loaded without scripts" % self.reason, flush=True)
             disp = Display(tr, hmi=project, scripts=False)
         self._transport = tr
         self._display = disp
