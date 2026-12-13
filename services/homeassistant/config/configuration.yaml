@@ -1,0 +1,33 @@
+# Virtual NSPanel Lab -- Home Assistant (Milestone 3, PRD Stage 5).
+# Minimal API-only config: no default_config (bluetooth/cloud/go2rtc unused
+# here). The panel is added by ha_setup.py via HA's own config flow; the
+# blueprint automation it writes lives in automations.yaml.
+homeassistant:
+  name: Virtual NSPanel Lab
+  country: US
+  currency: USD
+  language: en
+  time_zone: UTC
+
+http:
+  server_port: 8123
+
+config:
+api:
+websocket_api:
+
+sun:
+
+# Panel MQTT (discovery + status) reaches HA through its MQTT config flow,
+# which ha_setup.py drives against the lab mosquitto -- HA 2026.x dropped
+# broker settings from YAML entirely (an `mqtt:` block now fails validation
+# and the integration does not load). HA's primary panel channel remains
+# the ESPHome native API; MQTT entities are the same panel via discovery.
+
+automation: !include automations.yaml
+
+logger:
+  default: warning
+  logs:
+    homeassistant.components.esphome: info
+    homeassistant.components.mqtt: warning

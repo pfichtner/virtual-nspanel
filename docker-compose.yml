@@ -1,6 +1,8 @@
 # Virtual NSPanel Lab -- docker-compose.
 # Implemented: nextion-emulator (Milestone 0), esp32-emulator + mosquitto
-# (Milestone 1 Phases 1-4), firmware <-> real-HMI integration (Milestone 2).
+# (Milestone 1 Phases 1-4), firmware <-> real-HMI integration (Milestone 2),
+# Home Assistant bound to the panel (Milestone 3, homeassistant service below;
+# run services/homeassistant/ha_setup.py once after `up`).
 # Remaining services are placeholders below.
 services:
   nextion-emulator:
@@ -41,11 +43,34 @@ services:
      environment:
         ESP32_FIRMWARE: "nspanel"
         NEXTION_TCP: "nextion-emulator:5000"
+     ports:
+        - "6053:6053"     # ESPHome native API, forwarded out of QEMU slirp
+                          # (run.sh hostfwd) so HA can dial the panel; the
+                          # homeassistant service uses the lab DNS name instead
      depends_on:
         - mosquitto
         - nextion-emulator
      networks: [lab]
      stdin_open: true
+
+  # Milestone 3 (Stage 5): Home Assistant bound to the panel. Baked minimal
+  # config + the unmodified upstream NSPanel-Easy blueprint; after `up`, run
+  #   python3 services/homeassistant/ha_setup.py --host esp32-emulator \
+  #       --config-dir services/homeassistant/config
+  # once to onboard HA, add the panel (ESPHome config flow) and write the
+  # blueprint automation. The config dir is bind-mounted (directory mount)
+  # so that write lands where HA reads it; runtime state under it is
+  # gitignored (see .gitignore).
+  homeassistant:
+     build: ./services/homeassistant
+     image: virtual-nspanel/homeassistant
+     ports:
+        - "8123:8123"
+     volumes:
+        - ./services/homeassistant/config:/config
+     depends_on:
+        - mosquitto
+     networks: [lab]
 
 networks:
   lab:

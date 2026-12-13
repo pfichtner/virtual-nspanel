@@ -1,0 +1,12 @@
+# Placeholder until ha_setup.py writes the real blueprint automation
+# (it needs the HA device id, which only exists after the ESPHome config
+# flow creates the entry). Never triggers; loads cleanly. NOTE: `enabled:`
+# is a UI-storage key only -- in YAML HA 2026.x rejects it as an invalid
+# automation option and disables the automation with an error.
+- id: nspanel_easy_virtual_placeholder
+  alias: NSPanel Easy (virtual) - placeholder
+  trigger:
+    - platform: event
+      event_type: nspanel_easy_placeholder_never
+  action:
+    - stop: placeholder never fires

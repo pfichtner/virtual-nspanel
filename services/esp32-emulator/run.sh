@@ -11,6 +11,12 @@
 #                                      endpoint (Phase 4), e.g.
 #                                      nextion-emulator:5000. Reconnects every
 #                                      5 s, so start order does not matter.
+# NSPanel firmware also forwards the ESPHome native API (6053) out of slirp
+# (hostfwd to the guest's DHCP address 10.0.2.15): QEMU user-net guests are
+# otherwise unreachable inbound, and Home Assistant dials the panel -- without
+# this, HA (Stage 5) can never connect. Publish 6053 in compose if an existing
+# host HA should reach it. shortcut: fixed guest IP/port, upgrade to env-driven
+# forwarding when a second panel needs its own API port (Stage 7).
 set -eu
 
 FLASH=/opt/flash-micropython.bin
@@ -22,7 +28,7 @@ case "${ESP32_FIRMWARE:-micropython}" in
     nspanel)
         FLASH=/opt/flash-nspanel.bin
         EFUSE_ARGS="-drive file=/opt/qemu_efuse.bin,if=none,format=raw,id=efuse -global driver=nvram.esp32.efuse,property=drive,value=efuse"
-        NIC_ARGS="-nic user,model=open_eth"
+        NIC_ARGS="-nic user,model=open_eth,hostfwd=tcp::6053-10.0.2.15:6053"
         ;;
     *)
         echo "unknown ESP32_FIRMWARE=${ESP32_FIRMWARE} (micropython|nspanel)" >&2

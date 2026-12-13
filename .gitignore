@@ -8,3 +8,16 @@ displays/tft/*.tft
 
 # Generated ESP32 flash image (rebuilt by services/esp32-emulator/merge_flash.py).
 services/esp32-emulator/flash.bin
+
+# Home Assistant runtime state written into the compose config dir
+# (the tracked skeleton is configuration.yaml, automations.yaml placeholder
+# and blueprints/).
+services/homeassistant/config/.storage/
+services/homeassistant/config/.cloud/
+services/homeassistant/config/.google/
+services/homeassistant/config/deps/
+services/homeassistant/config/tts/
+services/homeassistant/config/__pycache__/
+services/homeassistant/config/.HA_VERSION
+services/homeassistant/config/home-assistant.log*
+services/homeassistant/config/home-assistant_v2.db*
