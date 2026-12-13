@@ -80,6 +80,11 @@ def test_seam_and_fallback():
     check("fallback page change acked", a.feed(b"page 1\x00") == b"ok\r")
     check("fallback get returns value", a.feed(b"get slider0.val\x00") == b"50\r")
     check("fallback unknown -> error", a.feed(b"boguscmd\x00") == b"error\r")
+    # the fallback must also parse the real firmware's FF FF FF terminator (NX4832F035/Tasmota),
+    # not just the legacy \x00 -- otherwise real firmware's frames never complete on the core
+    a2 = NextionToolsAdapter(hmi(), prefer="core")
+    check("fallback parses FF FF FF frame (page)", a2.feed(b"page 1\xff\xff\xff") == b"ok\r")
+    check("fallback parses FF FF FF frame (get)", a2.feed(b"get slider0.val\xff\xff\xff") == b"50\r")
     a.touch("btn0")
     check("fallback touch press+release",
           b"btn0+\r" in a.drain() and a.touch_log == ["btn0"])

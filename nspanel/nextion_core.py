@@ -12,7 +12,8 @@ import re
 
 from .hmi import Hmi
 
-CMD_TERM = b"\x00"                   # Nextion command terminator
+CMD_TERM = b"\x00"                        # legacy stand-in terminator (our tests / serial_test.py)
+CMD_TERM_FF = b"\xff\xff\xff"           # the real Nextion firmware terminator (NX4832F035 / Tasmota)
 OK = b"ok\r"
 ERR = b"error\r"
 D7_READY = b"Ready to receive"        # .TFT (D7) download handshake tokens
@@ -28,6 +29,20 @@ def _unquote(s):
     if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
         return s[1:-1]
     return s
+
+
+def _next_command(buf):
+    """Split off the next command ended by \x00 or \xff\xff\xff (whichever
+    ends first): (cmd, rest), or (None, buf) when no full command is present.
+    Real firmware terminates with FF FF FF; the stand-in core also accepts \x00."""
+    cut = None
+    for pos, length in ((buf.find(b"\x00"), 1), (buf.find(b"\xff\xff\xff"), 3)):
+        if pos != -1 and (cut is None or pos < cut[0]):
+            cut = (pos, length)
+    if cut is None:
+        return None, buf
+    pos, length = cut
+    return buf[:pos], buf[pos + length:]
 
 
 class NextionEmulator:
@@ -79,8 +94,10 @@ class NextionEmulator:
         self._pending += data
         buf = self._pending
         self._pending = bytearray()
-        while b"\x00" in buf:
-            cmd, buf = buf.split(b"\x00", 1)
+        while True:
+            cmd, buf = _next_command(buf)
+            if cmd is None:
+                break
             self._run_command(cmd)
         self._pending = buf
         pass   # outermost feed()/tick() drains self.out
