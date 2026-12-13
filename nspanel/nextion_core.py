@@ -3,7 +3,9 @@
 Implements the subset of the Nextion serial protocol observed in Sonoff
 NSPanel / Tasmota firmware. It emulates the display's *externally observable*
 behaviour over UART; it does NOT execute arbitrary compiled .TFT images
-(see PRD DISP-09/DISP-10). The .TFT upload protocol is simulated (DISP-07).
+(it ingests the D7 download bytes into flash but renders from the .HMI, not the
+compiled image -- see PRD DISP-09/DISP-10). The .TFT D7 upload handshake is real
+and validated against a real .TFT; only execution is out of scope (DISP-07).
 """
 
 from __future__ import annotations
@@ -281,7 +283,7 @@ class NextionEmulator:
             self._feeding = False
         return self.drain()
 
-    # --- .TFT (D7) upload simulation ---
+    # --- .TFT (D7) download -- real handshake, stand-in flash (not executed) ---
     def _start_d7(self, s):
         length = None
         if ":" in s:

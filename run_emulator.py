@@ -81,6 +81,9 @@ def main():
     ap.add_argument("--backend", choices=["auto", "tools", "core"], default="auto",
         help="auto: real nextion-tools Display if importable, else the core; "
              "tools: force the real engine; core: force the stand-in")
+    ap.add_argument("--start-page", default="home",
+        help="page to show on the real display after bring-up (real firmware "
+                "sends this after the boot splash); empty to stay on the splash")
     a = ap.parse_args()
 
     try:
@@ -93,6 +96,18 @@ def main():
     print(f"Backend: {emu.backend}" + (f"   ({emu.reason})" if emu.reason else ""))
     print(f"UART bridge (serial-compatible) on tcp://{a.host}:{bridge.port}")
     print("Press Ctrl-C to stop.")
+
+    # On real hardware the firmware sends "page N" after the boot splash to
+    # reach the UI. With no firmware (Milestone 1) the display sits on 'boot';
+    # start on a real UI page so the browser shows something to click.
+    if emu.real and a.start_page:
+        try:
+            emu.feed(("page " + a.start_page).encode("latin-1") + b"\xff\xff\xff")
+            for _ in range(10):
+                bridge.advance(100)
+            print(f"Started on page {a.start_page!r} (live: {emu._display.page})")
+        except Exception as e:
+            print(f"(could not start on page {a.start_page!r}: {e!r})")
 
     # DISP-02: when the real engine is up, serve nextion-tools' interactive
     # Viewer (live 480x320 PNG screen + click-to-touch). The stand-in core has
