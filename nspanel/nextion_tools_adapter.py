@@ -34,6 +34,38 @@ from .nextion_core import NextionEmulator
 # nextion-tools; project_from_hmi only runs when the real engine is brought up.
 PAGE_HEADER = 56
 PAGE_TYPE = 121
+
+# report_display shim (Milestone 3): when the real HMI's scripts cannot run
+# (scripts=False fallback below), the display never answers the firmware's
+# `call report_display` with its settings report, version_tft stays empty,
+# and the firmware's wakeup() refuses to leave the boot page. The frames
+# below are byte-exact what the shipped HMI's report_display macro sends
+# (printh 91/92/93 custom-sensor protocol of ESPHome's Nextion component):
+# numeric keys display_mode/hard_coded_mode/magic_flag/status_page_pinned,
+# text key tft_version (boot.version.txt), then the display_report close.
+# Values are the shipped landscape HMI's: EU mode 1 (also hard-coded),
+# EEPROM magic present, status page not pinned, TFT v2026.12.0.
+# shortcut: constants for the shipped HMI, upgrade to reading them from the
+# loaded Project (Program.s hard_coded_display_mode, boot.version.txt) if a
+# different HMI is ever run with scripts off.
+REPORT_DISPLAY_NUMBERS = (("display_mode", 1), ("hard_coded_mode", 1),
+                          ("magic_flag", 1), ("status_page_pinned", 0))
+REPORT_DISPLAY_TFT_VERSION = "2026.12.0"
+
+
+def report_display_frames():
+    # Wire format per the macro (and ESPHome's parser, nextion.cpp):
+    # 0x91 <key> 00 <int32 LE> FF FF FF   (prints <intvar> sends the 4-byte
+    #   value; the 0x91 parser rejects anything but exactly 4 bytes after
+    #   the key's NUL -- ASCII digits land in "Bad sensor data (0x91)")
+    # 0x92 <key> 00 <text> 00 FF FF FF
+    # 0x93 <key> 00 01 FF FF FF           (the close frame's value byte)
+    out = bytearray()
+    for key, val in REPORT_DISPLAY_NUMBERS:
+        out += b"\x91" + key.encode() + b"\x00" + int(val).to_bytes(4, "little") + b"\xff\xff\xff"
+    out += b"\x92tft_version\x00" + REPORT_DISPLAY_TFT_VERSION.encode() + b"\x00\xff\xff\xff"
+    out += b"\x93display_report\x00\x01\xff\xff\xff"
+    return bytes(out)
 STRING_ATTRS = frozenset({"objname", "txt", "path", "from", "val0", "val1"})
 _DATA_START = 0x1000
 
@@ -209,6 +241,8 @@ class NextionToolsAdapter:
         self.hold = hold
         self._transport = None
         self._display = None
+        self._scripts_off = False
+        self._feed_tail = b""
         self._touch_log = []
         self.backend = "nextion-core"
         self.reason = ""
@@ -247,6 +281,7 @@ class NextionToolsAdapter:
             except (ValueError, IndexError):
                 count = msg.count(" line ")
             self.reason = "HMI scripts off: %d events unsupported by the interpreter" % count
+            self._scripts_off = True
             print("[nextion-tools] %s; structure loaded without scripts" % self.reason, flush=True)
             disp = Display(tr, hmi=project, scripts=False)
         self._transport = tr
@@ -258,6 +293,15 @@ class NextionToolsAdapter:
     def feed(self, data):
         if self.real:
             self._transport.feed_input(data)         # MCU -> display
+            if self._scripts_off:
+                # Answer `call report_display` the way the macro would (see
+                # report_display_frames). Tail buffer survives TCP chunking.
+                combined = self._feed_tail + data
+                self._feed_tail = combined[-32:]
+                if b"call report_display" in combined:
+                    self._transport.send(report_display_frames())
+                    print("[nextion] answered 'call report_display' "
+                          "(scripts off shim)", flush=True)
             return self._pump()
         return self._core.feed(data)
 

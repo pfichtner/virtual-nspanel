@@ -149,9 +149,15 @@ def add_mqtt_entry(ha, token, broker, port):
     if status not in (200, 201) or "flow_id" not in step:
         print(f"warning: could not start mqtt config flow ({status}): {step}")
         return
+    # HA 2026.x broker schema requires protocol + the other_settings section
+    # (set_client_cert/set_ca_cert/transport all required keys).
     status, step = req("POST", f"{ha}/api/config/config_entries/flow/{step['flow_id']}",
                        token=token,
-                       data={"broker": broker, "port": port, "username": "", "password": ""})
+                       data={"broker": broker, "port": port, "protocol": "5",
+                             "username": "", "password": "",
+                             "other_settings": {"set_client_cert": False,
+                                                "set_ca_cert": "off",
+                                                "transport": "tcp"}})
     if step.get("type") == "create_entry":
         print(f"mqtt broker configured in HA: {broker}:{port}")
     elif step.get("reason") == "already_configured":

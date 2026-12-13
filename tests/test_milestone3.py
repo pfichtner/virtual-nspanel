@@ -101,6 +101,25 @@ def test_structure():
     ]:
         check(f"ha_setup uses {label}", needle in setup)
 
+    adapter = open(os.path.join(ROOT, "nspanel", "nextion_tools_adapter.py")).read()
+    check("adapter shims call report_display when scripts off (boot->home gate)",
+          "call report_display" in adapter and "display_report" in adapter
+          and "report_display_frames" in adapter and "_scripts_off" in adapter)
+    check("adapter shim gated on scripts-off fallback only",
+          "self._scripts_off = True" in adapter)
+    # Byte-exact wire format: ESPHome's 0x91 parser requires <key> 00
+    # <int32 LE> FFx3 (prints <intvar> is binary, not ASCII).
+    sys.path.insert(0, ROOT)
+    from nspanel.nextion_tools_adapter import report_display_frames
+    want = b"".join(
+        b"\x91" + k.encode() + b"\x00" + v.to_bytes(4, "little") + b"\xff\xff\xff"
+        for k, v in (("display_mode", 1), ("hard_coded_mode", 1),
+                     ("magic_flag", 1), ("status_page_pinned", 0)))
+    want += b"\x92tft_version\x002026.12.0\x00\xff\xff\xff"
+    want += b"\x93display_report\x00\x01\xff\xff\xff"
+    check("report_display frames byte-exact (0x91 int32 LE, 0x92 text, 0x93 close)",
+          report_display_frames() == want)
+
     ha_dockerfile = open(os.path.join(HA_DIR, "Dockerfile")).read()
     check("HA image bakes config skeleton", "COPY config/ /config/" in ha_dockerfile)
     check("README.milestone3.md exists",
@@ -190,7 +209,8 @@ def test_live():
         # ha_setup.py against the fresh HA (onboard + esphome flow + blueprint).
         r = subprocess.run(
             [sys.executable, os.path.join(HA_DIR, "ha_setup.py"),
-             "--ha", ha_url, "--host", esp, "--container", ha, "--wait", "600"],
+             "--ha", ha_url, "--host", esp, "--mqtt-host", mq,
+             "--container", ha, "--wait", "600"],
             capture_output=True, text=True, timeout=1200)
         for line in (r.stdout + r.stderr).strip().splitlines()[-15:]:
             print("   ha_setup:", line)
@@ -233,7 +253,7 @@ def test_live():
             status, states = mod.req("GET", ha_url + "/api/states", token=token)
             if status == 200:
                 for s in states:
-                    if "current_page" in s["entity_id"] and s["entity_id"].startswith("text."):
+                    if s["entity_id"].endswith("_current_page"):
                         cp_id = s["entity_id"]
                     if "relay" in s["entity_id"] and s["entity_id"].startswith("switch."):
                         relay_id = s["entity_id"]

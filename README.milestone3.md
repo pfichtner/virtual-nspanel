@@ -80,6 +80,33 @@ For an existing HA: set `HA_TOKEN` to a long-lived access token and point
 writing the automation with `--container <ha>` or `--config-dir <its
 config dir>`; `ha_setup.py` then skips onboarding/login.
 
+## Bugs found by measuring (fixed here)
+
+1. **HA 2026.x API changes**: the REST device-registry list is
+   websocket-only (404), `/auth/providers` wraps its list in a dict, and
+   MQTT broker config left YAML entirely. `ha_setup.py` resolves the
+   device id via the template API (`device_id(...)`), unwraps providers,
+   and adds the broker through the MQTT config flow.
+2. **Automatic TFT upload wedges the panel** (see variant note above):
+   measured 13 MB upload starting ~65 s after setup, HA hello timeouts,
+   firmware restart after the failed attempt. Disabled in the QEMU
+   variant (`upload_tft_automatically: false`).
+3. **Boot → home blocked by the scripts-off display**: the TFT version is
+   reported by the HMI's `report_display` macro; with scripts off it never
+   arrives, `version_tft` stays empty, and the firmware's `wakeup()`
+   early-returns ("TFT version invalid") — the panel sat on `boot`
+   forever despite API + blueprint settings complete. The adapter now
+   answers `call report_display` with byte-exact frames transcribed from
+   the macro in the shipped HMI (display_mode=1 EU, hard_coded_mode=1,
+   magic_flag=1, status_page_pinned=0, tft_version=2026.12.0), gated on
+   the scripts-off fallback. Wire-format trap measured live: `prints
+   <intvar>` sends a 4-byte little-endian int — the first shim revision
+   sent ASCII digits plus an extra NUL and ESPHome dropped every frame
+   ("Bad sensor data (0x91)", panel still on `boot`).
+   `shortcut: constants for the shipped HMI,
+   upgrade to reading them from the loaded Project if another HMI is run
+   with scripts off`.
+
 ## What this does NOT yet guarantee
 
 - **Blueprint inputs are all defaults.** The automation binds only the
@@ -93,5 +120,8 @@ config dir>`; `ha_setup.py` then skips onboarding/login.
 - **HA itself is the stock container image**, freshly onboarded for the
   lab; an existing HA is supported via `HA_TOKEN` (manual, not live-tested
   here).
+- **HMI scripts remain off** (M2): the `report_display` shim covers the one
+  macro the boot path needs; Program.s globals (`brightness=`, `api=`, …)
+  and `call theme_apply` etc. still do not run, as before.
 - Wi-Fi is still the documented Ethernet substitute (M1), so HA discovery
   of the panel is by explicit host:port in the config flow, not mDNS.
