@@ -76,6 +76,29 @@ def test_core():
     check("DISP-07 d7 complete + stored",
           b"Complete download" in done and len(e.tft_flash) == 5)
 
+      # DISP-07 against a REAL NSPanel .TFT when one is present (fetched from
+      # source, not vendored): stream the real bytes over the D7 download
+      # protocol and require the flash to hold them. SKIP -- never fake -- when absent.
+    import glob
+    tfts = sorted(glob.glob(os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+         "displays", "tft", "*.tft")))
+    if tfts:
+        real = open(tfts[0], "rb").read()
+        e2 = new_emu()
+        rdy = e2.feed(("D7:%d" % len(real)).encode("latin-1") + b"\xff\xff\xff")
+        streamed = b""
+        for i in range(0, len(real), 4096):
+            streamed += e2.feed(real[i:i + 4096])
+            if b"Complete download" in streamed:
+                break
+        check("DISP-07 real .TFT handshake (%d B, %s)"
+              % (len(real), os.path.basename(tfts[0])),
+              b"Ready to receive" in rdy and e2.tft_flash == real
+              and b"Complete download" in streamed,
+              "flash=%d/%d complete=%s"
+              % (len(e2.tft_flash), len(real), b"Complete download" in streamed))
+
 
 # --- 2. over-the-wire acceptance (serial test program <-> UartBridge) ---
 def recv_until(sock, token, timeout=5.0):

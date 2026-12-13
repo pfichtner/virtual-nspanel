@@ -11,6 +11,10 @@ services:
        - "8080:8080"     # browser render
      volumes:
        - ./nspanel/hmi_sample.json:/app/nspanel/hmi_sample.json:ro
+       - ./displays:/app/displays:ro
+    # Load the real NSPanel (EU, NX4832F035) HMI into the real engine so 8080 shows
+    # the live screen, not the inspection table. Drop --hmi-path for the stand-in Hmi.
+     command: ["python3", "run_emulator.py", "--host", "0.0.0.0", "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi"]
 
     # --- placeholders (future stages) ---
     # esp32-emulator:    # Stage 1 -- executes the actual ESP32 firmware (ESP-EMU)

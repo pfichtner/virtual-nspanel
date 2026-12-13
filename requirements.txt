@@ -1,4 +1,8 @@
 # nextion-tools: the real Nextion display engine ("preferred starting point", PRD 3.2).
 # It has a stand-in fallback core, so the emulator also runs without it; the core
 # import path (nextion_tools.{hmi,emu}) needs no extras.
-nextion-tools==0.2.0
+#
+# The [images] extra (numpy + Pillow) backs the browser render: nextion-tools'
+# Viewer draws the live 480x320 screen to a PNG (DISP-02). Without it the protocol
+# engine still works and the inspection table still serves, but /frame.png 503s.
+nextion-tools[images]==0.2.0

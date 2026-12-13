@@ -75,13 +75,16 @@ def main():
     ap.add_argument("--port", type=int, default=5000, help="UART bridge TCP port")
     ap.add_argument("--http", type=int, default=8080, help="browser render port")
     ap.add_argument("--hmi", default=os.path.join("nspanel", "hmi_sample.json"))
+    ap.add_argument("--hmi-path", default=None,
+        help="real NSPanel .HMI (Nextion Editor binary) for the real engine, "
+              "e.g. displays/hmi/nspanel_landscape.hmi; without it the stand-in Hmi is built")
     ap.add_argument("--backend", choices=["auto", "tools", "core"], default="auto",
         help="auto: real nextion-tools Display if importable, else the core; "
              "tools: force the real engine; core: force the stand-in")
     a = ap.parse_args()
 
     try:
-        emu = NextionToolsAdapter(Hmi.load(a.hmi), prefer=a.backend)
+        emu = NextionToolsAdapter(Hmi.load(a.hmi), hmi_path=a.hmi_path, prefer=a.backend)
     except Exception as e:
         print(f"Could not bring up backend {a.backend!r}: {e}")
         raise SystemExit(1)
@@ -89,16 +92,30 @@ def main():
     STATE["emu"], STATE["bridge"] = emu, bridge
     print(f"Backend: {emu.backend}" + (f"   ({emu.reason})" if emu.reason else ""))
     print(f"UART bridge (serial-compatible) on tcp://{a.host}:{bridge.port}")
-    print(f"Browser render on http://{a.host}:{a.http}   (touch: /touch?c=btn0)")
     print("Press Ctrl-C to stop.")
 
+    # DISP-02: when the real engine is up, serve nextion-tools' interactive
+    # Viewer (live 480x320 PNG screen + click-to-touch). The stand-in core has
+    # no nextion-tools Display to render, so it keeps the inspection table.
+    viewer = None
+    if emu.real:
+        try:
+            from nextion_tools.emu.viewer import Viewer
+            viewer = Viewer(emu._display, host=a.host, port=a.http)
+            print(f"Browser render (real screen) on {viewer.url}")
+        except Exception as e:
+            print(f"(real viewer unavailable: {e!r}; falling back to inspection table)")
+            viewer = None
+
     httpd = None
-    try:
-        httpd = http.server.ThreadingHTTPServer((a.host, a.http), Handler)
-    except OSError:
-        print(f"(http port {a.http} unavailable; browser render skipped)")
-    if httpd is not None:
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    if viewer is None:
+        try:
+            httpd = http.server.ThreadingHTTPServer((a.host, a.http), Handler)
+        except OSError:
+            print(f"(http port {a.http} unavailable; browser render skipped)")
+        if httpd is not None:
+            print(f"Browser render (inspection table) on http://{a.host}:{a.http}   (touch: /touch?c=btn0)")
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     try:
         while True:
@@ -111,6 +128,8 @@ def main():
         print("\nstopping")
     finally:
         bridge.close()
+        if viewer is not None:
+            viewer.close()
         if httpd is not None:
             httpd.shutdown()
 

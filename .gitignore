@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+
+# Large Nextion HMI/TFT binaries are fetched from source, not vendored.
+# See displays/README.md for the source and one-line fetch.
+displays/hmi/*.hmi
+displays/tft/*.tft
