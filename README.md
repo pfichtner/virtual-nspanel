@@ -254,9 +254,13 @@ Documented, not hidden:
 - **No Wi-Fi radio in QEMU.** The NSPanel-Easy QEMU variant swaps Wi-Fi for
   QEMU `open_eth` Ethernet, and the SAR-ADC thermistor for a template sensor.
   Stock Wi-Fi-only firmware will not network here.
-- **HMI scripts are off for the real `.HMI`** (~145 events use instructions
-  `nextion-tools` can't run). Rendering, structure and touch work; a small
-  `report_display` shim covers the boot path the firmware needs.
+- **HMI scripts run partially for the real `.HMI`** (~145 events use
+  instructions `nextion-tools` can't run). The adapter drops only the
+  unsupported lines/blocks (299 on the shipped HMI), skips 1 irretrievably
+  broken event, and shims `Program.s` globals — so supported events,
+  including browser-click page navigation, do run. `scripts=False` is now
+  only a reported last-resort fallback if partial bring-up still fails, and
+  the small `report_display`/0x66 page-report shims cover the boot path.
 - **Relays/buttons are firmware-state only** — visible via MQTT/HA, but there is
   no electrical load and no physical-button GPIO injection into QEMU.
 - **`.TFT` files are not executed** — the upload protocol/acknowledgements are

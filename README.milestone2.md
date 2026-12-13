@@ -83,6 +83,37 @@ run_emulator.py                   line-buffered stdout
 tests/test_milestone2.py          structural + opt-in live (tap + viewer touch)
 ```
 
+## Addendum — partial scripts (post-M2 fix, browser clicks)
+
+> The DISP-06 row and "What this does NOT yet guarantee" above are the
+> as-measured M2 state (scripts off). They are superseded by the fix below;
+> kept as the historical record of why the shims exist.
+
+Clicking the display at `localhost:8080` used to change nothing, even though
+the `0x65` touch frames reached the firmware (which has no touch handlers
+for those components — HMI-local navigation is the HMI scripts). Fix in
+`nspanel/nextion_tools_adapter.py`: instead of refusing all 447 events when
+145 fail to compile, drop only the unsupported lines/blocks (299 measured on
+the shipped HMI), no-op-override the 1 still-broken event
+(`boot.tm_status.timer`), shim `Program.s` globals (52 parsed), and resolve
+script `page <global>` (e.g. `page home_page_id`) to the global's current
+page at runtime. Supported events now run — a browser click on
+`bt_entities` navigates home → `entitypage01`, `button_back` returns home —
+while the degradation is reported at startup (`HMI scripts partial: …`) and
+`scripts=False` remains only as the last-resort fallback. The
+`report_display`/0x66 page-report shims are gated on the new `_shimmed`
+flag so they apply to both partial and off modes.
+
+Regression coverage: `tests/test_browser_click.py` — structural checks,
+in-process Viewer-touch checks, and an opt-in live test
+(`BROWSER_CLICK_LIVE=1`) that drives a real headless Chromium (Selenium)
+through the Viewer and asserts the page/frame change plus the `0x65` frame
+at the MCU. M2's live test had POSTed JSON straight to `/touch`, bypassing
+browser JS entirely, which is why this could regress unseen. The live M2
+harness also gained upstream-retry/`settimeout(None)` fixes and the UART
+port now binds before engine bring-up (`run_emulator.py`/`uart_bridge.py`)
+so clients without reconnect logic cannot race startup.
+
 ## Run it
 
 ```

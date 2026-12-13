@@ -12,12 +12,13 @@ substitutions:
   wifi_password: unused-in-qemu-variant
   mqtt_broker: 172.30.0.10
   # Milestone 3: automatic TFT upload OFF in the QEMU variant. Measured live:
-  # with display scripts off (nextion-tools cannot run Program.s), the TFT
-  # version is always empty, so ~65s after setup the firmware downloads the
-  # 13 MB TFT and uploads it -- wedging the ESPHome API for minutes (HA hello
-  # timeouts) for no benefit, since the emulator already runs the HMI and
-  # cannot execute the uploaded image (DISP-09). The manual "Update TFT
-  # display" button/service remains available.
+  # when the TFT version is empty (display scripts off / Program.s unrunnable),
+  # ~65s after setup the firmware downloads the 13 MB TFT and uploads it --
+  # wedging the ESPHome API for minutes (HA hello timeouts) for no benefit,
+  # since the emulator already runs the HMI and cannot execute the uploaded
+  # image (DISP-09). The adapter now shims `report_display`/Program.s globals
+  # (partial scripts), but the upload stays off for the same reason. The
+  # manual "Update TFT display" button/service remains available.
   upload_tft_automatically: false
 
 packages:

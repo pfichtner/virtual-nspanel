@@ -139,12 +139,16 @@ def main():
                 "sends this after the boot splash); empty to stay on the splash")
     a = ap.parse_args()
 
+    # Bind the UART port before the (slow) engine bring-up so clients never
+    # race it; the pump waits for bridge.emu to be assigned below.
+    bridge = UartBridge(None, host=a.host, port=a.port).start()
     try:
         emu = NextionToolsAdapter(Hmi.load(a.hmi), hmi_path=a.hmi_path, prefer=a.backend)
     except Exception as e:
         print(f"Could not bring up backend {a.backend!r}: {e}")
+        bridge.close()
         raise SystemExit(1)
-    bridge = UartBridge(emu, host=a.host, port=a.port).start()
+    bridge.emu = emu
     STATE["emu"], STATE["bridge"] = emu, bridge
     print(f"Backend: {emu.backend}" + (f"   ({emu.reason})" if emu.reason else ""))
     print(f"UART bridge (serial-compatible) on tcp://{a.host}:{bridge.port}")

@@ -102,11 +102,11 @@ def test_structure():
         check(f"ha_setup uses {label}", needle in setup)
 
     adapter = open(os.path.join(ROOT, "nspanel", "nextion_tools_adapter.py")).read()
-    check("adapter shims call report_display when scripts off (boot->home gate)",
+    check("adapter shims call report_display when scripts are shimmed (boot->home gate)",
           "call report_display" in adapter and "display_report" in adapter
-          and "report_display_frames" in adapter and "_scripts_off" in adapter)
-    check("adapter shim gated on scripts-off fallback only",
-          "self._scripts_off = True" in adapter)
+          and "report_display_frames" in adapter and "_shimmed" in adapter)
+    check("adapter shim gated on shimmed scripts (partial or off)",
+          "self._shimmed = True" in adapter)
     # Byte-exact wire format: ESPHome's 0x91 parser requires <key> 00
     # <int32 LE> FFx3 (prints <intvar> is binary, not ASCII).
     sys.path.insert(0, ROOT)

@@ -149,6 +149,9 @@ class UartTap:
 
 class UartBridge:
     # One MCU connection at a time.
+    # `emu` may be None at start(): callers bind the port first (so a client
+    # without reconnect logic, e.g. QEMU/QEMU-proxy, never races the slow
+    # engine bring-up) and assign the engine right after; _pump waits for it.
 
     def __init__(self, emu, host="127.0.0.1", port=0):
         self.emu = emu
@@ -190,6 +193,8 @@ class UartBridge:
 
     def _pump(self, conn):
         try:
+            while self.emu is None:      # port bound before engine bring-up
+                time.sleep(0.02)
             while True:
                 data = conn.recv(4096)
                 if not data:

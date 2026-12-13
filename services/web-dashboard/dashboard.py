@@ -758,14 +758,18 @@ def hardware_compatibility(serial_diag, mqtt_insp, viewer_state, nextion_logs):
         "IP assigned over open_eth" if "network_ip" in found else "no IP line in the serial window")
     row("wifi_radio", "unsupported",
         "QEMU/xtensa has no Wi-Fi radio model; open_eth Ethernet is the documented substitute (README.milestone1.md)")
-    scripts_off = bool(nextion_logs) and "scripts off" in nextion_logs.lower()
+    logs_low = (nextion_logs or "").lower()
+    scripts_off = "scripts off" in logs_low
+    scripts_partial = "scripts partial" in logs_low
     row("nextion_uart", "evidenced" if ("display_connected" in found or viewer_state) else "not_evidenced",
         "firmware display handshake / viewer commands" if ("display_connected" in found or viewer_state)
         else "no display handshake in the serial window and no viewer state")
-    row("hmi_scripts", "degraded" if scripts_off else "not_evidenced",
+    row("hmi_scripts", "degraded" if (scripts_off or scripts_partial) else "not_evidenced",
         "nextion log reports HMI scripts off (unsupported instructions; structure/render/touch still run, "
         "report_display shim covers the boot path)" if scripts_off
-        else "no scripts-off line in nextion logs (scripts state not directly observable from here)")
+        else "nextion log reports HMI scripts partial (unsupported lines dropped; supported events incl. "
+             "page navigation run, report_display shim covers the boot path)" if scripts_partial
+        else "no scripts-degradation line in nextion logs (scripts state not directly observable from here)")
     row("mqtt", "evidenced" if ("mqtt_connected" in found or mqtt_insp.get("availability")) else "not_evidenced",
         f"availability={mqtt_insp.get('availability')!r}, {mqtt_insp.get('message_count_window', 0)} msgs in window"
         if ("mqtt_connected" in found or mqtt_insp.get("availability")) else "no MQTT connect/availability seen")

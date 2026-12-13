@@ -93,8 +93,9 @@ def canned_esp_log(timestamps=False):
     return "\n".join(out) + "\n"
 
 
-NEXTION_LOG = ("Backend: nextion-tools   (HMI scripts off: 145 events unsupported "
-               "by the interpreter)\nUART bridge on tcp://0.0.0.0:5000\n")
+NEXTION_LOG = ("Backend: nextion-tools   (HMI scripts partial: 299 unsupported lines/blocks "
+               "dropped, 1 events skipped; supported events run (browser clicks navigate), "
+               "Program.s globals shimmed)\nUART bridge on tcp://0.0.0.0:5000\n")
 
 
 def test_classify(mod):

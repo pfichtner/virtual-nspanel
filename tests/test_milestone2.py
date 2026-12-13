@@ -3,8 +3,9 @@
 Structural checks (host-runnable, no Docker, no network):
   - nextion image bakes displays/hmi/ in (no bind mount needed for --hmi-path),
     runs python3 -u; compose wires nextion without mounts and builds mosquitto
-    from its baked-conf Dockerfile; adapter reports the scripts-off degradation
-    instead of falling back silently; run_emulator line-buffers stdout.
+    from its baked-conf Dockerfile; adapter runs the supported HMI scripts
+    (partial: unsupported lines dropped, degradation reported) instead of
+    falling back silently; run_emulator line-buffers stdout.
 
 Live checks (opt-in, SKIP -- never fake -- when unavailable):
   M2_LIVE=1 python3 tests/test_milestone2.py
@@ -63,8 +64,11 @@ def test_structure():
           "COPY mosquitto.conf /mosquitto/config/mosquitto.conf" in mq_dockerfile)
 
     adapter = open(os.path.join(ROOT, "nspanel", "nextion_tools_adapter.py")).read()
-    check("adapter reports scripts-off degradation (not silent)",
-          "HMI scripts off" in adapter and "UnsupportedCode as e" in adapter)
+    check("adapter runs partial HMI scripts (unsupported lines dropped, rest runs)",
+          "_drop_unsupported" in adapter and "scripts=True" in adapter
+          and "overrides" in adapter and "_program_shim" in adapter)
+    check("adapter reports partial-scripts degradation (not silent)",
+          "HMI scripts partial" in adapter and "UnsupportedCode as e" in adapter)
     check("adapter keeps scripts=False fallback after reporting",
           "scripts=False" in adapter)
 
@@ -89,7 +93,15 @@ dst = (sys.argv[1], int(sys.argv[2]))
 srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("0.0.0.0", 5001)); srv.listen(1)
 print("proxy listening 5001 ->", dst, flush=True)
-c, _ = srv.accept(); u = socket.create_connection(dst)
+c, _ = srv.accept()
+u = None
+for _try in range(120):            # upstream may still be bringing its engine up
+    try:
+        u = socket.create_connection(dst, timeout=5); u.settimeout(None); break
+    except OSError:
+        time.sleep(0.5)
+if u is None:
+    raise SystemExit("proxy: upstream %r never came up" % (dst,))
 def pump(src, d, tag):
     try:
         while True:
@@ -168,10 +180,15 @@ def test_live():
                "virtual-nspanel/esp32-emulator")
 
         nxt_logs = lambda: strip_ansi(docker("logs", nxt).stdout)
+        # Engine bring-up (HMI load + partial-scripts sanitize) takes a few
+        # seconds: poll instead of racing it. UART port itself binds first.
+        end = time.time() + 60
+        while time.time() < end and "Backend: nextion-tools" not in nxt_logs():
+            time.sleep(1)
         check("real engine loaded (Backend: nextion-tools)",
               "Backend: nextion-tools" in nxt_logs())
-        check("scripts-off degradation reported at startup",
-              "HMI scripts off" in nxt_logs())
+        check("partial-scripts degradation reported at startup",
+              "HMI scripts partial" in nxt_logs())
 
         markers = {
             "firmware setup() finished": "setup() finished successfully!",
