@@ -179,7 +179,12 @@ its boot page — that's expected; it moves to `home` once HA is bound.
   `[mqtt] Connected` and `setup() finished successfully!`.
 - **Direct display:** the Nextion Viewer on `:8080` shows `/frame.png`, `/state`
   and accepts click-to-touch; the UART tap sidecar (`/debug.json` on viewer
-  port + 1) is internal-only and reached by the dashboard.
+  port + 1) is internal-only and reached by the dashboard. The viewer page
+  and the `:8090` dashboard share a no-framework design (inline
+  HTML/CSS/vanilla JS, dark panel bezel, auto light/dark chrome): status
+  pills and touch feedback up front, diagnostics/logs demoted to collapsible
+  panels. `--dashboard-url` on `run_emulator.py` controls the viewer's
+  dashboard link (`auto` = same host `:8090`, `''` hides it).
 
 ## Running without Docker (Nextion emulator only)
 

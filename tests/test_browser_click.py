@@ -85,6 +85,19 @@ def test_structure():
     run_emu = open(os.path.join(ROOT, "run_emulator.py")).read()
     check("run_emulator serves the nextion-tools Viewer (clickable :8080)",
           "Viewer(emu._display" in run_emu)
+    # Branded page (Option A): our PAGE replaces upstream's before Viewer()
+    # is constructed; the endpoints behind it stay upstream's.
+    check("viewer page: PAGE swap wired before Viewer() (Option A)",
+          "viewer_mod.PAGE = VIEWER_PAGE" in run_emu
+          and "from viewer_page import VIEWER_PAGE" in run_emu)
+    vp = open(os.path.join(ROOT, "viewer_page.py")).read()
+    check("viewer page: upstream contract ids + endpoints preserved",
+          'id="frame"' in vp and 'id="commands"' in vp and 'id="screen-wrap"' in vp
+          and 'fetch("/state")' in vp and '"/frame.png?v="' in vp and '"/touch"' in vp)
+    check("viewer page: dashboard link token + bezel stage",
+          "__DASHBOARD_URL__" in vp and 'class="bezel"' in vp and 'data-theme' in vp)
+    check("stand-in page escapes interpolated values",
+          "html.escape" in run_emu)
 
 
 # --- in-process (needs nextion-tools + the real HMI) ---------------------------
