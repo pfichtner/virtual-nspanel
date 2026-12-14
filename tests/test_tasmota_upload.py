@@ -29,6 +29,35 @@ no Wi-Fi radio (see README "Known limitations"), so stock Tasmota
 cannot join Wi-Fi/MQTT here; that pre-existing limitation applies to
 any stock firmware, Tasmota included.
 
+After the banner, a soak window (default 60 s, $TASMOTA_SOAK_S=0 skips)
+asserts the reboot segment contains exactly one banner (no boot loop),
+no crash patterns per the dashboard's classify_serial (Guru
+Meditation / abort() / assert failed / watchdog / load exception, and
+the >=3 no-factory-image loop), and that the esp32 container is not
+restarted during the window. That proves "boots and does not crash
+within the window", not long-duration stability.
+
+Measured live: stock tasmota32-nspanel currently cannot pass that
+soak in QEMU -- a few seconds after its banner and the `WIF:` line
+it panics with Guru Meditation LoadStorePIFAddrError at EXCVADDR
+0x60033c00 (the WiFi baseband register window; this QEMU build has
+no WiFi device at all) and reboot-loops. That is the README
+"No Wi-Fi radio in QEMU" limitation as a crash, not an upload-path
+regression: every upload/select/boot-banner check passes.
+
+So any soak assertion this exact signature trips
+(exactly-one-banner and/or no-crash-patterns -- which one fires
+depends on whether the segment is captured before the reboot loop
+prints its second banner) is marked EXPECTED-FAIL (XFAIL) when --
+and only when -- the segment contains precisely
+that fault (LoadStorePIFAddrError + EXCVADDR 0x60033c00, and no
+other crash class). Any other crash or boot loop still hard-FAILs,
+and $TASMOTA_STRICT=1 turns the known fault back into a hard FAIL
+(e.g. to track the fix). See README "Known limitations" for what
+would be needed to run stock Tasmota here (QEMU Wi-Fi/BB model or
+register stub, an upstream QEMU tarball bump, or upstream
+Tasmota/IDF treating esp_wifi init failure as non-fatal).
+
 Host-runnable part (default; CI runs this -- no Docker, no network):
 structure pins on the dashboard page/run.sh contract this flow relies
 on, index-parsing units (factory preferred over app/other-chip
@@ -56,7 +85,9 @@ Live modes (opt-in; SKIP/FAIL -- never fake -- when unavailable):
 
 Overrides: TASMOTA_BIN=/path/file.factory.bin (skip resolving and
 downloading -- pinned/offline runs), TASMOTA_FIRMWARE_URL=<direct
-.factory.bin URL> (skip the index page).
+.factory.bin URL> (skip the index page), TASMOTA_SOAK_S=<seconds>
+(soak window, default 60; 0 skips), TASMOTA_STRICT=1 (the known
+QEMU-Wi-Fi soak fault is a hard FAIL instead of XFAIL).
 
 Builds first:
   docker build -t virtual-nspanel/esp32-emulator services/esp32-emulator
@@ -98,9 +129,29 @@ RESULTS = []
 
 
 def check(name, cond, detail=""):
-    RESULTS.append((name, bool(cond)))
+    RESULTS.append((name, "pass" if cond else "fail"))
     print(f"   [{'PASS' if cond else 'FAIL'}] {name}" + (f"   -> {detail}" if detail else ""))
     return cond
+
+
+def xfail(name, detail=""):
+    """Expected-fail: the assertion did not hold, but for a documented
+    known limitation (see README "Known limitations") -- reported,
+    counted separately, and does not fail the run. Only used for the
+    one measured QEMU-WiFi panic signature; see check_or_xfail."""
+    RESULTS.append((name, "xfail"))
+    print(f"   [XFAIL] {name}" + (f"   -> {detail}" if detail else ""))
+    return False
+
+
+def check_or_xfail(name, cond, detail, known_fault):
+    """check() that downgrades a failure to XFAIL iff known_fault --
+    i.e. the failure is fully explained by the documented known
+    QEMU-WiFi fault and nothing else. A pass stays a pass (so a
+    future fixed QEMU/Tasmota turns these straight back to PASS)."""
+    if cond or not known_fault:
+        return check(name, cond, detail)
+    return xfail(name, detail)
 
 
 def skip(name, why):
@@ -218,6 +269,12 @@ def test_structure():
           "ota.tasmota.com/tasmota32/release" in here
           and "TASMOTA_LIVE" in here and "TASMOTA_ATTACH" in here
           and "selenium/standalone-chromium" in here)
+    check("this test wires the soak window (TASMOTA_SOAK_S + crash classifier)",
+          "TASMOTA_SOAK_S" in here and "classify_serial" in here
+          and "container_restart_info" in here)
+    check("this test marks only the known QEMU-WiFi fault XFAIL (TASMOTA_STRICT opts out)",
+          "is_known_qemu_wifi_fault" in here and "check_or_xfail" in here
+          and "TASMOTA_STRICT" in here and "[XFAIL]" in here)
 
 
 def test_units(mod):
@@ -262,6 +319,46 @@ def test_units(mod):
               f"FILE={meta['sha256']}.bin" in marker and "OFFSET=0" in marker
               and "ESP32_FIRMWARE=custom" in marker and sel.get("kind") == "upload",
               marker.replace(chr(10), " "))
+
+    # Soak-window helpers on canned Tasmota-shaped segments: one banner
+    # and no crashes is healthy; a panic line or a second banner (boot
+    # loop) must be distinguishable -- classify_serial is the
+    # dashboard's own tested crash classifier, reused live below.
+    seg = ("00:00:00.001 rst:0x1 (POWERON),boot:0x13 (SPI_FAST_FLASH_BOOT)\n"
+           "00:00:00.014 Project tasmota - Tasmota Version 16.0.0(release-nspanel)-3.3.12\n"
+           "00:00:02.000 SYS: Tasmota up\n")
+    check("soak: clean segment = exactly one banner, no crash patterns",
+          banner_count(seg) == 1 and mod.classify_serial(seg)["crashes"] == [])
+    check("soak: last_banner_line extracts the (new) banner",
+          last_banner_line(seg).startswith("Project tasmota"), last_banner_line(seg))
+    crashy = seg + ("Guru Meditation Error: Core  0 panic'ed (abort() was called at 0x1)\n"
+                    "Backtrace: 0x40082000 0x40083abc\n")
+    check("soak: panic segment flagged by classify_serial (guru/abort)",
+          {c["pattern"] for c in mod.classify_serial(crashy)["crashes"]}
+          >= {"guru_meditation", "abort"}, str(mod.classify_serial(crashy)["crashes"]))
+    check("soak: boot-loop segment (banner x2) distinguishable from one banner",
+          banner_count(seg + seg) == 2)
+
+    # The measured stock-Tasmota-in-QEMU fault (see docstring/README):
+    # banner, WIF: line, then this exact panic. Only this signature --
+    # and no other crash class alongside it -- may downgrade a soak
+    # failure to XFAIL; anything else must stay a hard FAIL.
+    wifi_fault = seg + ("00:00:09.268 WIF: WifiManager active for 3 minutes\n"
+                        "Guru Meditation Error: Core  0 panic'ed "
+                        "(LoadStorePIFAddrError). Exception was unhandled.\n"
+                        "EXCVADDR: 0x60033c00  LBEG : 0x4008b0ec\n")
+    check("soak: known QEMU-WiFi panic recognised as the XFAIL signature",
+          is_known_qemu_wifi_fault(wifi_fault, mod.classify_serial(wifi_fault)["crashes"]),
+          str(mod.classify_serial(wifi_fault)["crashes"])[:200])
+    check("soak: unrelated guru/abort panic is NOT the known Wi-Fi fault",
+          not is_known_qemu_wifi_fault(crashy, mod.classify_serial(crashy)["crashes"]))
+    mixed = wifi_fault + "abort() was called at 0x40123456 by another bug\n"
+    check("soak: Wi-Fi fault + another crash class is NOT downgraded to XFAIL",
+          not is_known_qemu_wifi_fault(mixed, mod.classify_serial(mixed)["crashes"]))
+    wifi_no_addr = wifi_fault.replace("EXCVADDR: 0x60033c00", "EXCVADDR: 0x3ffdc000")
+    check("soak: LoadStorePIFAddrError at a different address is NOT the known fault",
+          not is_known_qemu_wifi_fault(wifi_no_addr,
+                                       mod.classify_serial(wifi_no_addr)["crashes"]))
 
 
 # --- host HTTP: the browser form's endpoints against the real dashboard -------
@@ -407,6 +504,59 @@ def banner_count(logs):
 def banner_line(logs):
     m = BANNER_RE.search(logs or "")
     return m.group(0).strip() if m else ""
+
+
+def last_banner_line(logs):
+    """Last banner in a log segment (the *new* boot's, not a stale one
+    from an earlier attach run still sitting in the container log)."""
+    found = BANNER_RE.findall(logs or "")
+    return found[-1].strip() if found else ""
+
+
+def container_restart_info(name):
+    """(RestartCount, StartedAt, Running) for a container, or Nones.
+    Compared across the soak window: any change means the container
+    was restarted (or died) while Tasmota was supposed to be up."""
+    try:
+        out = docker("inspect", name).stdout
+        state = json.loads(out)[0]
+        return (state.get("RestartCount"), (state.get("State") or {}).get("StartedAt"),
+                (state.get("State") or {}).get("Running"))
+    except Exception:
+        return (None, None, None)
+
+
+def log_segment(logs, start_len):
+    """Logs since a captured length (docker logs append across
+    restarts); falls back to the whole log if it ever shrank."""
+    logs = logs or ""
+    return logs[start_len:] if 0 <= start_len <= len(logs) else logs
+
+
+# The one measured fault that keeps *stock* Tasmota from surviving in
+# QEMU (README "Known limitations"): after the banner and the `WIF:`
+# line, esp_wifi touches the baseband register window, which this
+# QEMU build does not model at all (`-device help` has no Wi-Fi
+# device; upstream hw/xtensa/esp32.c only stubs DPORT as
+# unimplemented). Matched narrowly on purpose -- see
+# is_known_qemu_wifi_fault.
+KNOWN_WIFI_FAULT_RE = re.compile(
+    r"Guru Meditation Error[^\n]*LoadStorePIFAddrError", re.I)
+KNOWN_WIFI_FAULT_ADDR_RE = re.compile(r"EXCVADDR:\s*0x60033c00", re.I)
+
+
+def is_known_qemu_wifi_fault(logs, crashes):
+    """True iff `logs` (a post-reboot segment) contains exactly the
+    measured QEMU-Wi-Fi panic -- Guru Meditation LoadStorePIFAddrError
+    with EXCVADDR 0x60033c00 -- and the dashboard classifier found no
+    crash class beyond guru_meditation in the segment. Anything else
+    (different address, an abort/watchdog/assert alongside, ...)
+    returns False and stays a hard FAIL."""
+    logs = logs or ""
+    patterns = {c.get("pattern") for c in (crashes or []) if isinstance(c, dict)}
+    return bool(patterns == {"guru_meditation"}
+                and KNOWN_WIFI_FAULT_RE.search(logs)
+                and KNOWN_WIFI_FAULT_ADDR_RE.search(logs))
 
 
 class Stack:
@@ -563,7 +713,7 @@ def start_selenium(stack, tag):
     return sel, grid, sid
 
 
-def run_browser_upload(stack, sel, grid, sid, fw, version):
+def run_browser_upload(stack, sel, grid, sid, fw, version, dash_mod, soak_s=60):
     """The user flow on the :8090 dashboard page, then boot evidence."""
     dash_url = stack.dash_url
 
@@ -697,7 +847,9 @@ def run_browser_upload(stack, sel, grid, sid, fw, version):
 
     # Reboot ESP32 from the page (same atomic find+click; the handler
     # itself is async server-side, so assert on serial, not the click).
-    baseline = banner_count(esp_logs(stack.esp_name))
+    baseline_logs = esp_logs(stack.esp_name)
+    baseline = banner_count(baseline_logs)
+    baseline_len = len(baseline_logs)
 
     def reboot_clicked():
         try:
@@ -714,8 +866,8 @@ def run_browser_upload(stack, sel, grid, sid, fw, version):
         return
 
     def booted():
-        logs = esp_logs(stack.esp_name)
-        return banner_line(logs) if banner_count(logs) > baseline else None
+        seg = log_segment(esp_logs(stack.esp_name), baseline_len)
+        return last_banner_line(seg) if banner_count(seg) >= 1 else None
     line, ok = wait_until(booted, 300, interval=5)
     check("Tasmota boots in QEMU after the browser-driven reboot (new banner)",
           ok, line or esp_logs(stack.esp_name)[-300:])
@@ -724,13 +876,62 @@ def run_browser_upload(stack, sel, grid, sid, fw, version):
               version in line, line)
     if not ok:
         return
+    # Serial endpoint right at banner time (its tail window may scroll
+    # past the banner during a long soak of chatty firmware logs).
     status, body = req("GET", dash_url + "/api/serial?service=esp32-emulator",
                        timeout=30)
     check("dashboard serial endpoint shows the Tasmota banner",
           status == 200 and bool(BANNER_RE.search(strip_ansi(body.decode("utf-8", "ignore")))))
+
+    # Soak: banner alone does not prove "does not crash" -- a boot
+    # loop banners repeatedly, and a panic after the banner would
+    # otherwise pass. Watch the post-reboot segment for soak_s:
+    # exactly one banner, no classify_serial crash patterns, and the
+    # container neither restarted nor died in the window.
+    if soak_s and soak_s > 0:
+        print(f"   [..] soak: watching {soak_s}s for crash/boot-loop on Tasmota")
+        info0 = container_restart_info(stack.esp_name)
+        deadline = time.time() + soak_s
+        while time.time() < deadline:
+            time.sleep(min(5, max(0.0, deadline - time.time())))
+            seg_now = log_segment(esp_logs(stack.esp_name), baseline_len)
+            if banner_count(seg_now) > 1 \
+                    or dash_mod.classify_serial(seg_now)["crashes"]:
+                break  # fail fast; the checks below report the detail
+        seg_after = log_segment(esp_logs(stack.esp_name), baseline_len)
+        crashes = dash_mod.classify_serial(seg_after)["crashes"]
+        info1 = container_restart_info(stack.esp_name)
+        # Stock Tasmota vs this QEMU: the measured Wi-Fi panic above
+        # trips the first two assertions through no fault of the
+        # upload path. Mark exactly that signature XFAIL (expected
+        # fail, documented in README "Known limitations"); every
+        # other crash/boot-loop remains a hard FAIL. TASMOTA_STRICT=1
+        # disables the downgrade. (-- Soak timing note: the loop
+        # above already breaks out on the first panic/banner>1, so
+        # an XFAIL verdict is reached promptly, not after soak_s.)
+        known_fault = is_known_qemu_wifi_fault(seg_after, crashes)
+        strict = os.environ.get("TASMOTA_STRICT") == "1"
+        if known_fault:
+            print("   [..] soak: known QEMU-Wi-Fi fault signature present "
+                  "(LoadStorePIFAddrError @ EXCVADDR 0x60033c00, no other "
+                  "crash class)" + (" -- TASMOTA_STRICT=1: reporting as FAIL"
+                                    if strict else
+                                    " -- soak failures for this signature are XFAIL"))
+        downgrade = known_fault and not strict
+        check_or_xfail(f"soak ({soak_s}s): exactly one banner (no boot loop)",
+                       banner_count(seg_after) == 1,
+                       f"count={banner_count(seg_after)}", downgrade)
+        check_or_xfail(f"soak ({soak_s}s): no crash patterns in the reboot segment",
+                       crashes == [], str(crashes)[:300] or seg_after[-300:],
+                       downgrade)
+        check(f"soak ({soak_s}s): esp32 container not restarted/died",
+              info1[2] is True and info1 == info0, f"{info0} -> {info1}")
+    else:
+        skip("soak", "TASMOTA_SOAK_S=0")
+
     status, body = req("GET", dash_url + "/api/status", timeout=15)
     st = json.loads(body) if status == 200 else {}
-    check("dashboard reports the panel running on Tasmota",
+    check("dashboard reports the panel running on Tasmota (after soak)",
           status == 200 and st.get("running") is True,
           str((st.get("containers") or {}).get("esp32-emulator")))
 
@@ -839,7 +1040,11 @@ def test_live(mod, attach):
         sel, grid, sid = start_selenium(stack, tag)
         if not sel:
             return
-        run_browser_upload(stack, sel, grid, sid, fw, version)
+        try:
+            soak_s = max(0, int(os.environ.get("TASMOTA_SOAK_S", "60")))
+        except ValueError:
+            soak_s = 60
+        run_browser_upload(stack, sel, grid, sid, fw, version, mod, soak_s=soak_s)
     finally:
         if attach and prev_spec is not None and fw is not None:
             try:
@@ -876,15 +1081,20 @@ def main():
     except Exception:
         import traceback
         traceback.print_exc()
-        RESULTS.append(("unexpected exception (see traceback above)", False))
+        RESULTS.append(("unexpected exception (see traceback above)", "fail"))
     finally:
-        passed = sum(1 for _, ok in RESULTS if ok)
+        passed = sum(1 for _, s in RESULTS if s == "pass")
+        failed = [name for name, s in RESULTS if s == "fail"]
+        xfailed = [name for name, s in RESULTS if s == "xfail"]
         total = len(RESULTS)
-        print(f"\n{passed}/{total} checks passed")
-        for name, ok in RESULTS:
-            if not ok:
-                print("  FAILED:", name)
-        sys.exit(0 if passed == total else 1)
+        print(f"\n{passed}/{total} checks passed"
+              + (f" ({len(xfailed)} expected-fail)" if xfailed else ""))
+        for name in failed:
+            print("  FAILED:", name)
+        for name in xfailed:
+            print("  XFAIL (known QEMU-Wi-Fi fault, see README Known limitations;"
+                  " TASMOTA_STRICT=1 makes it a FAIL):", name)
+        sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

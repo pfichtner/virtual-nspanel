@@ -230,12 +230,27 @@ Live checks are enabled per milestone, e.g. `M1_LIVE=1`, `M2_LIVE=1`, …,
 The Tasmota upload check (`tests/test_tasmota_upload.py`) resolves the
 latest NSPanel factory image from <https://ota.tasmota.com/tasmota32/release/>,
 uploads it through the dashboard (`:8090`) in a real Chromium, selects it
-at flash offset `0x0`, reboots, and asserts the Tasmota boot banner on the
-serial log:
+at flash offset `0x0`, reboots, asserts the Tasmota boot banner on the
+serial log, then soaks 60 s (`TASMOTA_SOAK_S`) asserting exactly one
+banner, no crash patterns, and no container restart:
+
+> [!WARNING]
+> **Stock Tasmota cannot pass the soak yet — marked expected-to-fail
+> (XFAIL).** Stock Tasmota boots to its banner in QEMU, then panics in
+> Wi-Fi/baseband init and reboot-loops (no Wi-Fi device in QEMU; details
+> under [Known limitations](#known-limitations)). Any soak assertion
+> that exact fault trips is therefore reported **XFAIL** when — and only
+> when — the post-reboot segment contains precisely that signature
+> (`LoadStorePIFAddrError` at `EXCVADDR 0x60033c00`, no other crash class):
+> the upload/select/banner checks still must pass, and any *other* crash
+> or boot loop still hard-FAILs the test. `TASMOTA_STRICT=1` turns the
+> known fault back into a hard FAIL (e.g. to track a fix); `TASMOTA_SOAK_S=0`
+> skips the soak entirely.
 
 ```bash
 TASMOTA_ATTACH=1 python3 tests/test_tasmota_upload.py  # running stack; previous firmware restored afterwards
 TASMOTA_LIVE=1 python3 tests/test_tasmota_upload.py    # isolated spawned stack (TASMOTA_BIN=<local .factory.bin> skips the download)
+TASMOTA_ATTACH=1 TASMOTA_STRICT=1 python3 tests/test_tasmota_upload.py  # known QEMU-Wi-Fi fault = hard FAIL instead of XFAIL
 ```
 
 ## Project structure
@@ -280,9 +295,42 @@ Built incrementally, each milestone measured live rather than assumed:
 
 Documented, not hidden:
 
-- **No Wi-Fi radio in QEMU.** The NSPanel-Easy QEMU variant swaps Wi-Fi for
-  QEMU `open_eth` Ethernet, and the SAR-ADC thermistor for a template sensor.
-  Stock Wi-Fi-only firmware will not network here.
+- **Stock Tasmota images do not run in QEMU yet (soak test: expected-to-fail).**
+  The NSPanel-Easy QEMU variant swaps Wi-Fi for QEMU `open_eth` Ethernet,
+  and the SAR-ADC thermistor for a template sensor. Stock Wi-Fi-only
+  firmware will not network here — and stock Tasmota (`tasmota32-nspanel`,
+  the latest factory image from the OTA site, as exercised by
+  `tests/test_tasmota_upload.py`) currently does worse: it uploads,
+  selects and boots to its `Project tasmota … Version …` banner, then a
+  few seconds after the `WIF:` line it panics (`Guru Meditation …
+  LoadStorePIFAddrError`, `EXCVADDR 0x60033c00` — the Wi-Fi baseband
+  register window; this QEMU build has no Wi-Fi device at all, verified
+  via `-device help`) and reboot-loops. The test's post-banner soak
+  assertions are marked **XFAIL** for exactly that signature — see
+  [Testing](#testing); `TASMOTA_STRICT=1` makes it a hard FAIL again.
+
+  **What would be needed to run stock Tasmota in QEMU (and pass the soak
+  without XFAIL):**
+
+  - **A QEMU that models or stubs the Wi-Fi baseband window.** E.g.
+    build Espressif's QEMU fork from source in
+    `services/esp32-emulator/Dockerfile` with a patch to
+    `hw/xtensa/esp32.c` adding a device covering at least the faulting
+    `0x60033c00` — via `create_unimplemented_device()` (already used
+    there for DPORT) or, preferably, a RAM-backed region so writes
+    stick — then iterate live, since the `esp_wifi` driver may poll
+    status bits that have to be satisfied eventually. The same applies
+    if a future upstream prebuilt tarball ships Wi-Fi emulation: then
+    only the `QEMU_TARBALL`/`QEMU_SHA256` pins in that Dockerfile move.
+  - **Or upstream Tasmota/ESP-IDF treating `esp_wifi` init failure as
+    non-fatal** (log it and continue headless) — a future OTA release
+    would then pass the unchanged test.
+  - **Not stock (workarounds, hence not what the test measures):** a
+    custom Tasmota build without Wi-Fi, or getting `WifiConfig 0`
+    (disable Wi-Fi Manager, settings persist) applied via the serial
+    console / pre-seeded settings before the first `WIF:` init a few
+    seconds after the banner — needs serial-input plumbing in the
+    ESP32 launcher and is timing/version-brittle.
 - **HMI scripts run partially for the real `.HMI`** (~145 events use
   instructions `nextion-tools` can't run). The adapter drops only the
   unsupported lines/blocks (299 on the shipped HMI), skips 1 irretrievably
