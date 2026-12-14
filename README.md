@@ -227,6 +227,17 @@ Live checks are enabled per milestone, e.g. `M1_LIVE=1`, `M2_LIVE=1`, …,
 `M6_LIVE=1 python3 tests/test_milestone6.py` (see each
 [milestone README](#milestones--status) for its exact command and duration).
 
+The Tasmota upload check (`tests/test_tasmota_upload.py`) resolves the
+latest NSPanel factory image from <https://ota.tasmota.com/tasmota32/release/>,
+uploads it through the dashboard (`:8090`) in a real Chromium, selects it
+at flash offset `0x0`, reboots, and asserts the Tasmota boot banner on the
+serial log:
+
+```bash
+TASMOTA_ATTACH=1 python3 tests/test_tasmota_upload.py  # running stack; previous firmware restored afterwards
+TASMOTA_LIVE=1 python3 tests/test_tasmota_upload.py    # isolated spawned stack (TASMOTA_BIN=<local .factory.bin> skips the download)
+```
+
 ## Project structure
 
 ```text
