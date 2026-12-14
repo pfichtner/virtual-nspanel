@@ -150,6 +150,7 @@ def test_real_engine():
      # and its Current Page sensor stays on "boot" (see adapter docstring).
     a = new_real()
     a._scripts_off = True    # white-box: synthetic Project runs scripts fine
+    a._shimmed = True        # the 0x66 report shim gates on _shimmed (scripts partial/off)
     a.drain()                # baseline observation (starts on 'home')
     out = a.feed(b"page 1\xff\xff\xff")
     check("scripts-off shim emits 0x66 page report (menu id 1)",

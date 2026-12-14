@@ -573,6 +573,12 @@ def test_http(mod):
                 status, _ = req("POST", base + "/display/touch",
                                 json.dumps({"device": "nspanel-02", "kind": "down", "x": 1, "y": 2}).encode(),
                                 "application/json")
+                # The handler records latency just after _proxy sends its
+                # response, so the client can race ahead of the recording;
+                # poll briefly instead of asserting in that instant.
+                deadline = time.time() + 5
+                while dash.touch_performance()["count"] < 1 and time.time() < deadline:
+                    time.sleep(0.05)
                 check("touch proxy latency recorded",
                       status == 200 and dash.touch_performance()["count"] >= 1)
             finally:

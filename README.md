@@ -7,6 +7,7 @@
 An ESP32 (QEMU) + Nextion display emulator + MQTT/Home Assistant lab in Docker —
 *emulate the hardware, not the firmware.*
 
+[![CI](https://github.com/pfichtner/virtual-nspanel/actions/workflows/ci.yml/badge.svg)](https://github.com/pfichtner/virtual-nspanel/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Docker-blue)](https://www.docker.com/)
 [![ESP32](https://img.shields.io/badge/target-ESP32%20(classic)-red)](https://www.espressif.com/en/products/socs/esp32)
 [![Python](https://img.shields.io/badge/Nextion%20emulator-Python%203.11%2B-yellow)](https://www.python.org/)
@@ -208,6 +209,14 @@ plus opt-in live checks against a built stack:
 ```bash
 for t in tests/test_milestone*.py; do python3 "$t"; done
 ```
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
+the same host tests on every push and pull request — Python 3.11 and 3.12,
+with `nextion-tools` installed and the real `.HMI` fetched so the
+real-engine paths run instead of skipping — validates `docker-compose.yml`,
+and builds the nextion, mosquitto, web-dashboard and homeassistant images.
+The esp32-emulator image (an ESPHome firmware compile) is only built when
+the workflow is run manually from the Actions tab.
 
 Live checks are enabled per milestone, e.g. `M1_LIVE=1`, `M2_LIVE=1`, …,
 `M6_LIVE=1 python3 tests/test_milestone6.py` (see each

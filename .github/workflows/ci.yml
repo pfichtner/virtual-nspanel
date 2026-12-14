@@ -1,0 +1,161 @@
+# CI: build and test on every push (and pull request).
+#
+# Jobs:
+#   test     host test scripts (tests/test_*.py) on Python 3.11 + 3.12, with
+#            nextion-tools[images] installed so the real-engine paths run
+#            instead of skipping to the stand-in fallback. The real .HMI is
+#            fetched first (it is not vendored in git) so the in-process
+#            browser-click checks exercise it. Live checks stay off: they
+#            need a built stack and are opt-in via M*_LIVE=1 (see README).
+#   compose  validates docker-compose.yml without building anything.
+#   docker   builds the four light images. The nextion image needs the .HMI
+#            fetched (its Dockerfile COPYs displays/hmi/ into the image).
+#   esp32    MANUAL ONLY (workflow_dispatch: Actions -> CI -> Run workflow):
+#            compiling NSPanel-Easy firmware with ESPHome takes many minutes
+#            and several GB, so it is kept out of the per-push path.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 = nextion-emulator image, 3.12 = web-dashboard/esp32 images.
+        python-version: ["3.11", "3.12"]
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch real display assets (not vendored in git)
+        run: |
+          mkdir -p displays/hmi displays/tft
+          base=https://raw.githubusercontent.com/edwardtfn/NSPanel-Easy/main/hmi
+          curl -fsSL --retry 3 -o displays/hmi/nspanel_landscape.hmi "$base/nspanel_landscape.hmi"
+          curl -fsSL --retry 3 -o displays/hmi/nspanel_blank.hmi "$base/nspanel_blank.hmi"
+          curl -fsSL --retry 3 -o displays/tft/nspanel_landscape.tft "$base/nspanel_landscape.tft"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compile check
+        run: python -m compileall -q nspanel services run_emulator.py serial_test.py tests
+
+      # The test scripts are standalone programs (exit non-zero on any
+      # failed check), not pytest. Run every one even if an earlier script
+      # fails, so a single run reports all failures.
+      - name: Run host tests
+        run: |
+          failures=()
+          for t in tests/test_*.py; do
+            echo "::group::python $t"
+            if python "$t"; then
+              echo "::notice::$t passed"
+            else
+              failures+=("$t")
+              echo "::error::$t failed"
+            fi
+            echo "::endgroup::"
+          done
+          if (( ${#failures[@]} )); then
+            printf 'FAILED: %s\n' "${failures[@]}"
+            exit 1
+          fi
+          echo "All test scripts passed."
+
+  compose:
+    name: Validate docker-compose.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config -q
+      - run: docker compose config --services
+
+  docker:
+    name: Docker image (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: nextion-emulator
+            context: .
+            file: ./Dockerfile
+            needs_hmi: true
+          - name: mosquitto
+            context: ./services/mosquitto
+            file: ./services/mosquitto/Dockerfile
+            needs_hmi: false
+          - name: web-dashboard
+            context: ./services/web-dashboard
+            file: ./services/web-dashboard/Dockerfile
+            needs_hmi: false
+          - name: homeassistant
+            context: ./services/homeassistant
+            file: ./services/homeassistant/Dockerfile
+            needs_hmi: false
+    steps:
+      - uses: actions/checkout@v4
+
+      # The root Dockerfile COPYs displays/hmi/ in; without the fetch the
+      # build context would not even contain the directory on a fresh clone.
+      - name: Fetch real .HMI (baked into the nextion image)
+        if: ${{ matrix.needs_hmi }}
+        run: |
+          mkdir -p displays/hmi
+          curl -fsSL --retry 3 -o displays/hmi/nspanel_landscape.hmi \
+            https://raw.githubusercontent.com/edwardtfn/NSPanel-Easy/main/hmi/nspanel_landscape.hmi
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.name }} (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Full firmware compile (ESPHome builds NSPanel-Easy from source). Too
+  # slow/heavy for every push; run it manually when the esp32 image,
+  # firmware patches or pins change.
+  esp32:
+    name: Docker image (esp32-emulator, manual)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build esp32-emulator (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./services/esp32-emulator
+          file: ./services/esp32-emulator/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
