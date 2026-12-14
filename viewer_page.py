@@ -5,7 +5,9 @@ Option A (see run_emulator.py): run_emulator assigns this string to
 nested handler resolves ``PAGE`` from module globals at request time.
 Endpoints are byte-for-byte the upstream ones (``/``, ``/frame.png``,
 ``/state``, ``POST /touch``) -- only the presentation changes: dark-bezel
-hardware stage, status pills, demoted diagnostics, touch feedback, and
+hardware stage (with the two hardware buttons below the display, which
+publish their level to the dashboard's ``/api/hw-button``), status pills,
+demoted diagnostics, touch feedback, and
 log tools. Pure inline HTML/CSS/vanilla JS: no framework, no CDN, no
 webfont, no build step.
 
@@ -95,6 +97,18 @@ aside{display:grid;gap:16px;min-width:0}
   font-size:10px;font-weight:700;letter-spacing:.22em;text-transform:uppercase;padding:0 4px 9px}
 .led{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399}
 body.stale .led{background:#f87171;box-shadow:0 0 8px #f87171}
+/* hardware buttons below the display */
+.hw-buttons{display:flex;justify-content:space-between;align-items:center;padding:10px 4px 2px;gap:12px}
+.hw-btn{display:inline-flex;align-items:center;gap:8px;border:1px solid #2c2c2c;border-radius:999px;
+  background:linear-gradient(#262626,#171717);color:#cfcfc8;padding:8px 18px;font-size:11px;font-weight:700;
+  letter-spacing:.18em;text-transform:uppercase;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 2px 6px rgba(0,0,0,.45)}
+.hw-btn:hover{border-color:#4a4a4a;color:#fff}
+.hw-btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff;transform:translateY(1px);
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.35)}
+.hw-btn:disabled{opacity:.45;cursor:not-allowed}
+.hw-hint{color:#8f8f88;font-size:10px;font-weight:700;letter-spacing:.22em;text-transform:uppercase}
+@media (max-width:480px){.hw-hint{display:none}}
 .stage-sizer{margin:0 auto;transition:width .18s ease}
 #stage-card[data-zoom="fit"] .stage-sizer{width:min(100%,1008px)}
 #stage-card[data-zoom="100"] .stage-sizer{width:508px}
@@ -213,6 +227,13 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
           <div id="boot"><div><div class="spinner"></div><p>Waiting for display…</p><small>first frame takes a moment after boot</small></div></div>
           <div id="stalechip" hidden>Viewer unreachable — reconnecting…</div>
         </div>
+        <div class="hw-buttons" role="group" aria-label="Hardware buttons below the display">
+          <button type="button" class="hw-btn" id="hw-left" data-hw-button="left" aria-pressed="false"
+                  aria-label="Left hardware button" title="Hold to press (z)">Left <kbd>z</kbd></button>
+          <span class="hw-hint" aria-hidden="true">hold to press</span>
+          <button type="button" class="hw-btn" id="hw-right" data-hw-button="right" aria-pressed="false"
+                  aria-label="Right hardware button" title="Hold to press (x)">Right <kbd>x</kbd></button>
+        </div>
        </div>
      </div>
     </div>
@@ -281,7 +302,7 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
   </aside>
 </main>
 <footer>
-  <span><kbd>f</kbd> fullscreen · <kbd>d</kbd> diagnostics · <kbd>t</kbd> theme · <kbd>p</kbd> pause live</span>
+  <span><kbd>f</kbd> fullscreen · <kbd>d</kbd> diagnostics · <kbd>t</kbd> theme · <kbd>p</kbd> pause live · <kbd>z</kbd>/<kbd>x</kbd> hold left/right hardware buttons</span>
   <span id="foot-note">Virtual NSPanel viewer · click the screen to touch the panel</span>
 </footer>
 <script>
@@ -310,6 +331,44 @@ paintTheme();
 const DASH_URL="__DASHBOARD_URL__",dashLink=$("dash-link");
 if(DASH_URL==="")dashLink.style.display="none";
 else dashLink.href=DASH_URL==="auto"?location.protocol+"//"+location.hostname+":8090/":DASH_URL;
+
+/* hardware buttons below the display publish their level to the
+   dashboard (the Viewer handler has no custom endpoints; the dashboard
+   owns the MQTT broker connection and replies with CORS headers).
+   No dashboard URL configured -> buttons disabled, honestly. */
+const HW_ENDPOINT=DASH_URL===""?null:
+  (DASH_URL==="auto"?location.protocol+"//"+location.hostname+":8090/api/hw-button"
+                    :DASH_URL.replace(/\/+$/,"")+"/api/hw-button");
+const HWBTNS={left:$("hw-left"),right:$("hw-right")};
+if(!HW_ENDPOINT)for(const s of["left","right"]){const e2=HWBTNS[s];if(e2){e2.disabled=true;e2.title="Hardware buttons need the dashboard (see --dashboard-url)"}}
+let hwHeld={left:false,right:false},hwChain=Promise.resolve();
+function hwButton(side,pressed){
+  if(!HW_ENDPOINT||hwHeld[side]===pressed)return hwChain;
+  hwHeld[side]=pressed;
+  const el=HWBTNS[side];if(el)el.setAttribute("aria-pressed",String(pressed));
+  coords.textContent="button "+side+(pressed?" press":" release");
+  hwChain=hwChain.then(async()=>{
+    const r=await fetch(HW_ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({button:side,pressed})}).catch(()=>null);
+    if(!r||!r.ok){hwHeld[side]=false;const e2=HWBTNS[side];if(e2)e2.setAttribute("aria-pressed","false");}
+  }).catch(()=>{});
+  return hwChain;
+}
+for(const side of["left","right"]){
+  const el=HWBTNS[side];if(!el)continue;
+  el.addEventListener("pointerdown",e=>{
+    if(e.pointerType==="mouse"&&e.button!==0)return;
+    try{el.setPointerCapture(e.pointerId)}catch(err){}
+    hwButton(side,true);e.preventDefault();
+  });
+  const rel=()=>{if(hwHeld[side])hwButton(side,false)};
+  el.addEventListener("pointerup",rel);
+  el.addEventListener("pointercancel",rel);
+  el.addEventListener("lostpointercapture",rel);
+  el.addEventListener("contextmenu",e=>e.preventDefault());
+  el.addEventListener("click",e=>{if(e.detail===0){hwButton(side,true);setTimeout(()=>hwButton(side,false),150)}});
+}
+window.addEventListener("blur",()=>{hwButton("left",false);hwButton("right",false)});
 
 /* fullscreen + zoom */
 function toggleFs(){
@@ -480,6 +539,13 @@ document.addEventListener("keydown",e=>{
   else if(k==="t")toggleTheme();
   else if(k==="p")togglePause();
   else if(k==="d")diag.open=!diag.open;
+  else if(k==="z"){if(!e.repeat)hwButton("left",true);}
+  else if(k==="x"){if(!e.repeat)hwButton("right",true);}
+});
+document.addEventListener("keyup",e=>{
+  const k=e.key.toLowerCase();
+  if(k==="z")hwButton("left",false);
+  else if(k==="x")hwButton("right",false);
 });
 </script>
 </body></html>

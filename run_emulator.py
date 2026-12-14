@@ -104,6 +104,8 @@ def render_page(emu):
         ".btn:hover{border-color:var(--accent);color:var(--accent)}"
         ".btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}"
         ".row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}"
+        ".hw-btn[aria-pressed=\"true\"]{background:var(--accent);border-color:var(--accent);color:#fff}"
+        ".hw-btn{touch-action:none;user-select:none}"
         "</style></head><body>"
         "<header class='topbar'><div><h1>Virtual NSPanel</h1>"
         "<div class='sub'>stand-in engine — no rendered frame; use the real engine for the live display</div></div>"
@@ -121,6 +123,33 @@ def render_page(emu):
         "<section class='card row'><a class='btn primary' href='/refresh'>Refresh</a> "
         "<a class='btn' href='/touch?c=btn0'>Touch btn0</a> "
         "<a class='btn' href='/touch?c=btn1'>Touch btn1</a></section>"
+        "<section class='card row' aria-label='Hardware buttons below the display'>"
+        f"<button type='button' class='btn hw-btn' id='hw-left' data-hw-button='left' aria-pressed='false' "
+        f"title='Hold to press (z)'>Left button (hold)</button>"
+        f"<button type='button' class='btn hw-btn' id='hw-right' data-hw-button='right' aria-pressed='false' "
+        f"title='Hold to press (x)'>Right button (hold)</button>"
+        "<span class='note'>hardware buttons publish to the dashboard; hold = press, release = let go</span></section>"
+        "<script>const HW_URL=(()=>{const D=" + json.dumps(STATE.get("dashboard_url", "auto")) + ";"
+        "return D===''?null:(D==='auto'?location.protocol+'//'+location.hostname+':8090/api/hw-button':D.replace(/\\/+$/,'')+'/api/hw-button')})();"
+        "const HB={left:document.getElementById('hw-left'),right:document.getElementById('hw-right')};"
+        "if(!HW_URL)for(const s in HB){HB[s].disabled=true;HB[s].title='Hardware buttons need the dashboard'}"
+        "let held={left:false,right:false},chain=Promise.resolve();"
+        "function hwB(side,pressed){if(!HW_URL||held[side]===pressed)return;held[side]=pressed;"
+        "HB[side].setAttribute('aria-pressed',String(pressed));"
+        "chain=chain.then(()=>fetch(HW_URL,{method:'POST',headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify({button:side,pressed})})).catch(()=>{held[side]=false;HB[side].setAttribute('aria-pressed','false')})}"
+        "for(const side of['left','right']){const el=HB[side];"
+        "el.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button!==0)return;"
+        "try{el.setPointerCapture(e.pointerId)}catch(err){}hwB(side,true);e.preventDefault()});"
+        "const rel=()=>{if(held[side])hwB(side,false)};"
+        "el.addEventListener('pointerup',rel);el.addEventListener('pointercancel',rel);"
+        "el.addEventListener('lostpointercapture',rel);el.addEventListener('contextmenu',e=>e.preventDefault())}"
+        "addEventListener('blur',()=>{hwB('left',false);hwB('right',false)});"
+        "addEventListener('keydown',e=>{if(e.repeat||e.metaKey||e.ctrlKey||e.altKey)return;"
+        "const t=(e.target.tagName||'').toLowerCase();if(t==='input'||t==='textarea'||t==='select')return;"
+        "if(e.key==='z')hwB('left',true);else if(e.key==='x')hwB('right',true)});"
+        "addEventListener('keyup',e=>{if(e.key==='z')hwB('left',false);else if(e.key==='x')hwB('right',false)});"
+        "</script>"
         "</main></body></html>"
       )
 
@@ -197,6 +226,7 @@ def main():
         raise SystemExit(1)
     bridge.emu = emu
     STATE["emu"], STATE["bridge"] = emu, bridge
+    STATE["dashboard_url"] = a.dashboard_url
     print(f"Backend: {emu.backend}" + (f"   ({emu.reason})" if emu.reason else ""))
     print(f"UART bridge (serial-compatible) on tcp://{a.host}:{bridge.port}")
     print("Press Ctrl-C to stop.")

@@ -279,8 +279,13 @@ Documented, not hidden:
   including browser-click page navigation, do run. `scripts=False` is now
   only a reported last-resort fallback if partial bring-up still fails, and
   the small `report_display`/0x66 page-report shims cover the boot path.
-- **Relays/buttons are firmware-state only** — visible via MQTT/HA, but there is
-  no electrical load and no physical-button GPIO injection into QEMU.
+- **Relays are firmware-state only** — visible via MQTT/HA, but there is
+  no electrical load in QEMU. The two hardware buttons below the display
+  *are* modelled: hold the bezel buttons (or `z`/`x`) and their level is
+  published on `<device>/hw_buttons/<left|right>/set`; the QEMU firmware
+  variant substitutes MQTT-driven template binary_sensors for the
+  GPIO14/GPIO27 pins (QEMU's ESP32 GPIO has no external input), so the
+  upstream short/long/double-click logic runs unchanged.
 - **`.TFT` files are not executed** — the upload protocol/acknowledgements are
   simulated; the `.HMI` project is the display definition.
 - **Multi-panel names ≤ 11 chars** for the built-in firmware (in-place identity

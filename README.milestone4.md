@@ -83,6 +83,11 @@ open http://127.0.0.1:8090                       # dashboard
   M1: no electrical load exists in QEMU), and physical-button GPIO injection
   into QEMU is not modelled — the dashboard's touch path is the display,
   which is real end-to-end (M2).
+  (Superseded for buttons: the two hardware buttons below the display are
+  now modelled — bezel buttons publish ON/OFF on
+  `<device>/hw_buttons/<left|right>/set` and the QEMU firmware variant's
+  template binary_sensors substitute the GPIO14/GPIO27 pins. See README.md
+  "Known limitations" and tests/test_hw_buttons.py.)
 - **Uploaded firmware gets NSPanel hardware args.** `custom` boots with the
   eFuse + `open_eth` + 6053 hostfwd set (the target device is an NSPanel);
   no Wi-Fi radio exists in QEMU (M1), so a Wi-Fi-only stock firmware still

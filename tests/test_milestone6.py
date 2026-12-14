@@ -185,7 +185,9 @@ def test_summaries(mod):
     compat = mod.hardware_compatibility(serial_diag, ins, viewer, NEXTION_LOG)
     rows = {r["component"]: r for r in compat["rows"]}
     check("compat: wifi unsupported (documented, not hidden)", rows["wifi_radio"]["status"] == "unsupported")
-    check("compat: buttons not modelled", rows["physical_buttons"]["status"] == "not_modelled")
+    check("compat: buttons substituted until evidenced",
+          rows["physical_buttons"]["status"] == "substituted"
+          and "hw_buttons" in rows["physical_buttons"]["evidence"])
     check("compat: adc substituted", rows["adc_thermistor"]["status"] == "substituted")
     check("compat: hmi scripts degraded from nextion log", rows["hmi_scripts"]["status"] == "degraded")
     check("compat: relays firmware-state-only", rows["relays_gpio"]["status"] == "firmware_state_only")
@@ -196,6 +198,14 @@ def test_summaries(mod):
     erows = {r["component"]: r for r in empty["rows"]}
     check("compat empty: evidenced absent, static rows unchanged",
           erows["mqtt"]["status"] == "not_evidenced" and erows["wifi_radio"]["status"] == "unsupported")
+    ins_btn = mod.inspect_mqtt([], {"nspanel-emu/binary_sensor/left_button/state": "ON",
+                                    "nspanel-emu/binary_sensor/right_button/state": "OFF"}, "nspanel-emu")
+    check("inspect_mqtt extracts hardware-button states",
+          ins_btn["hw_buttons"] == {"left": "ON", "right": "OFF"})
+    brows = {r["component"]: r for r in
+             mod.hardware_compatibility(serial_diag, ins_btn, viewer, NEXTION_LOG)["rows"]}
+    check("compat: buttons evidenced once states seen on MQTT",
+          brows["physical_buttons"]["status"] == "evidenced")
 
 
 # --- UART tap (bridge) + /debug.json ---

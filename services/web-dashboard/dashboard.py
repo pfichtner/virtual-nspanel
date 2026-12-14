@@ -9,6 +9,10 @@ by hand:
     MQTT availability / current page / relay states, display page,
   - display: proxies the nextion-emulator Viewer's live 480x320 screen
     (/frame.png, /state, /touch) -- mouse clicks become touch events,
+  - hardware buttons: the two buttons below the display publish their
+    level on <device>/hw_buttons/<left|right>/set (ON press / OFF
+    release); the QEMU firmware's template binary_sensors substitute the
+    GPIO14/GPIO27 pins and run the upstream click/hold logic unchanged,
   - power: start / stop / reboot / reset the esp32 + nextion containers,
   - firmware (Stage 2): upload a .bin (magic-byte validated, SHA-256 catalogued),
     select it -- the selection is a marker file on the shared firmware volume
@@ -475,6 +479,95 @@ def mqtt_subscribe_packet(mid, topic):
     return b"\x82" + _enc_len(len(body)) + body
 
 
+def mqtt_publish_packet(topic, payload, retain=False):
+    """QoS-0 PUBLISH packet (the dashboard only ever publishes QoS 0)."""
+    body = _enc_utf(topic) + (payload.encode() if isinstance(payload, str) else payload)
+    return bytes([0x30 | (0x01 if retain else 0)]) + _enc_len(len(body)) + body
+
+
+def mqtt_publish(host, port, topic, payload, client_id="virtual-nspanel-dashboard-buttons", timeout=5):
+    """One-shot QoS-0 publish on a fresh connection (CONNECT -> PUBLISH ->
+    DISCONNECT). Used for the hardware-button levels: a short-lived
+    connection per press/release keeps ordering trivial (the caller's is
+    already serialized) and never holds the broker session the subscriber
+    thread owns. Raises OSError/RuntimeError on any broker failure."""
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        s.sendall(mqtt_connect_packet(client_id))
+        buf = b""
+        while True:
+            pkt, buf = mqtt_split(buf)
+            if pkt is not None:
+                break
+            chunk = s.recv(4096)
+            if not chunk:
+                raise ConnectionError("broker closed during CONNECT")
+            buf += chunk
+        if len(pkt) < 4 or pkt[0] & 0xF0 != 0x20 or pkt[3] != 0:
+            raise RuntimeError(f"MQTT CONNACK rejected: {pkt[:8]!r}")
+        s.sendall(mqtt_publish_packet(topic, payload))
+        s.sendall(b"\xe0\x00")  # DISCONNECT
+
+
+# --- hardware buttons below the display (left/right, GPIO14/GPIO27 on the
+#     real panel): QEMU's ESP32 GPIO has no external input, so the QEMU
+#     firmware variant substitutes template binary_sensors driven by MQTT
+#     (patch_qemu_variant.py + nspanel_esphome_qemu.yaml on_message). The
+#     dashboard publishes the level; the firmware's upstream
+#     on_multi_click/on_release logic does the rest. ---
+HW_BUTTONS = ("left", "right")
+_HW_PRESSED_WORDS = ("press", "pressed", "down", "on", "true", "1", "yes")
+_HW_RELEASED_WORDS = ("release", "released", "up", "off", "false", "0", "no")
+
+
+def hw_button_topic(prefix, button):
+    return f"{prefix}/hw_buttons/{button}/set"
+
+
+def hw_button_payload(pressed):
+    return "ON" if pressed else "OFF"
+
+
+def hw_button_pressed(payload):
+    """Firmware-side mirror of the qemu yaml's payload test (for host
+    tests): True for the pressed words, False for anything else the
+    firmware would treat as released -- kept explicit so tests can pin
+    both sides of the contract."""
+    return isinstance(payload, str) and payload in ("ON", "on", "1", "true", "press", "down")
+
+
+def normalize_hw_button(button=None, pressed=None, event=None, kind=None):
+    """Validate one button press/release request -> (button, pressed, event).
+
+    Accepts `pressed` (bool), `event` (press/release/down/up/on/off/...),
+    or `kind` (down/up, like touch). Conflicting spellings are rejected
+    rather than guessed. Raises ValueError with the reason."""
+    side = str(button or "").strip().lower()
+    if side not in HW_BUTTONS:
+        raise ValueError(f"unknown hardware button {button!r} (want left or right)")
+    wants = []
+    if pressed is not None:
+        if not isinstance(pressed, bool):
+            raise ValueError(f"pressed must be a boolean, got {pressed!r}")
+        wants.append(pressed)
+    for word in (event, kind):
+        if word is None or word == "":
+            continue
+        w = str(word).strip().lower()
+        if w in _HW_PRESSED_WORDS:
+            wants.append(True)
+        elif w in _HW_RELEASED_WORDS:
+            wants.append(False)
+        else:
+            raise ValueError(f"unknown button event {word!r} (want press/release, down/up, or on/off)")
+    if not wants:
+        raise ValueError("button press/release required (pressed, event, or kind)")
+    if len(set(wants)) > 1:
+        raise ValueError(f"conflicting button request: pressed={pressed!r} event={event!r} kind={kind!r}")
+    is_pressed = wants[0]
+    return side, is_pressed, ("press" if is_pressed else "release")
+
+
 def mqtt_split(buf):
     """(packet, rest) for the first complete MQTT packet in buf, else (None, buf)."""
     if len(buf) < 2:
@@ -686,10 +779,15 @@ def inspect_mqtt(recent, values, prefix):
             kind = "root"
         kinds[kind] = kinds.get(kind, 0) + 1
     relays = {}
+    buttons = {}
     for topic, payload in values.items():
         m = re.match(re.escape(prefix) + r"/switch/([^/]+)/state$", topic)
         if m:
             relays[m.group(1)] = payload
+            continue
+        m = re.match(re.escape(prefix) + r"/binary_sensor/(left|right)_button/state$", topic)
+        if m:
+            buttons[m.group(1)] = payload
     return {"prefix": prefix,
             "message_count_window": len(mine),
             "retained_count": sum(1 for r in mine if r.get("retained")),
@@ -698,6 +796,7 @@ def inspect_mqtt(recent, values, prefix):
             "availability_history": availability_history[-10:],
             "current_page": values.get(prefix + "/sensor/current_page/state"),
             "relays": relays,
+            "hw_buttons": buttons,
             "recent": mine[-20:]}
 
 
@@ -780,8 +879,18 @@ def hardware_compatibility(serial_diag, mqtt_insp, viewer_state, nextion_logs):
     row("relays_gpio", "firmware_state_only" if relays else "not_evidenced",
         f"relay states via MQTT: {relays}; no electrical load exists in QEMU" if relays
         else "no relay state topics seen; no electrical load exists in QEMU either way")
-    row("physical_buttons", "not_modelled",
-        "no GPIO injection path into QEMU; the dashboard touch path is the display, which is end-to-end (Milestone 2/4)")
+    buttons = mqtt_insp.get("hw_buttons") or {}
+    btn_topics = (f"{mqtt_insp.get('prefix')}/hw_buttons/<left|right>/set"
+                  if mqtt_insp.get("prefix") else "<device>/hw_buttons/<left|right>/set")
+    row("physical_buttons", "evidenced" if buttons else "substituted",
+        f"button levels via MQTT: {buttons}; injected on {btn_topics} (QEMU ESP32 GPIO has "
+        "no external input, so the QEMU variant's template binary_sensors substitute "
+        "the pins -- the upstream on_multi_click/on_release logic runs unchanged)"
+        if buttons else
+        f"modelled, not yet evidenced: dashboard/viewer buttons publish ON/OFF levels on "
+        f"{btn_topics} and the QEMU variant's template binary_sensors substitute the "
+        "GPIO14/GPIO27 pins (QEMU ESP32 GPIO has no external input); no button state "
+        "seen on MQTT yet")
     row("adc_thermistor", "substituted",
         "QEMU variant replaces the ADC source with a fixed-voltage template sensor (README.milestone1.md)")
     row("i2c", "not_evidenced", "shipped NSPanel-Easy core config uses no I2C")
@@ -879,7 +988,7 @@ class DeviceRegistry:
 # --- Stage 8 scenarios: declarative power/touch/wait/expect_* steps run
 #     against the same real sources as the API (docker logs, MQTT values,
 #     viewer state). `{device}` in a string is replaced with the device name. ---
-SCENARIO_ACTIONS = ("start", "stop", "reboot", "reset", "touch", "wait",
+SCENARIO_ACTIONS = ("start", "stop", "reboot", "reset", "touch", "hw_button", "wait",
                     "expect_serial", "expect_mqtt", "expect_display_page", "expect_relay")
 BUILTIN_SCENARIOS = {
     "reboot-reconnect": {
@@ -889,6 +998,19 @@ BUILTIN_SCENARIOS = {
             {"action": "reboot"},
             {"action": "expect_mqtt", "topic": "{device}/status", "payload": "online",
              "timeout_s": 300, "poll_s": 5},
+        ],
+    },
+    "hw-button-left": {
+        "name": "hw-button-left",
+        "description": "Press the left hardware button below the display, require its "
+                       "firmware binary_sensor state ON, then release and require OFF.",
+        "steps": [
+            {"action": "hw_button", "button": "left", "event": "press"},
+            {"action": "expect_mqtt", "topic": "{device}/binary_sensor/left_button/state",
+             "payload": "ON", "timeout_s": 30, "poll_s": 1},
+            {"action": "hw_button", "button": "left", "event": "release"},
+            {"action": "expect_mqtt", "topic": "{device}/binary_sensor/left_button/state",
+             "payload": "OFF", "timeout_s": 30, "poll_s": 1},
         ],
     },
     "touch-display": {
@@ -920,6 +1042,14 @@ def validate_scenario(scenario):
             raise ValueError(f"step {i}: missing action")
         if step["action"] not in SCENARIO_ACTIONS:
             raise ValueError(f"step {i}: unknown action {step['action']!r} (want one of {', '.join(SCENARIO_ACTIONS)})")
+        if step["action"] == "touch" and (step.get("kind") not in (None, "down", "move", "up")):
+            raise ValueError(f"step {i}: touch kind must be down/move/up")
+        if step["action"] == "hw_button":
+            try:
+                normalize_hw_button(step.get("button"), step.get("pressed"),
+                                    step.get("event"), step.get("kind"))
+            except ValueError as e:
+                raise ValueError(f"step {i}: {e}") from e
         if step["action"] == "expect_serial" and not step.get("contains"):
             raise ValueError(f"step {i}: expect_serial needs 'contains'")
         if step["action"] == "expect_mqtt" and not step.get("topic"):
@@ -945,7 +1075,7 @@ def _subst(obj, device_name):
 class Dashboard:
     def __init__(self, firmware_dir, docker=None, nextion_http="http://nextion-emulator:8080",
                  mqtt_prefix="nspanel-emu", token=None, enable_mqtt=False,
-                 mqtt_host="mosquitto", mqtt_port=1883,
+                 mqtt_host="mosquitto", mqtt_port=1883, mqtt_publisher=None,
                  esp32_image="virtual-nspanel/esp32-emulator",
                  nextion_image="virtual-nspanel/nextion-emulator",
                  lab_network=None, firmware_volume=None):
@@ -958,6 +1088,11 @@ class Dashboard:
         self.nextion_image = nextion_image
         self.lab_network = lab_network
         self.firmware_volume = firmware_volume
+        self.mqtt_host = mqtt_host
+        self.mqtt_port = int(mqtt_port)
+        # Injectable for host tests (fake broker/publisher); production
+        # calls use the one-shot mqtt_publish on the configured broker.
+        self.mqtt_publish_fn = mqtt_publisher or mqtt_publish
         name_map = docker.name_map if docker else {}
         sel = self.store.selected()
         legacy_fw = ({"kind": "upload", "sha256": sel.get("file", "")[:-4]}
@@ -978,6 +1113,7 @@ class Dashboard:
         self.mqtt_recent = []        # newest last, capped
         self.hw_events = []          # touches proxied here + relay changes
         self._relay_prev = {}
+        self.hw_buttons = {}         # device id -> {"left": bool, "right": bool}
         self.touch_stats = {"count": 0, "last_ms": None, "total_ms": 0.0, "max_ms": None}
         self.subscriber = None
         if enable_mqtt:
@@ -1125,6 +1261,17 @@ class Dashboard:
                 self.hw_events.append({"time": time.strftime("%H:%M:%S"), "device": dev_prefix,
                                        "event": f"relay {m.group(1)} -> {payload}"})
                 del self.hw_events[:-100]
+            # Hardware-button levels: own injected levels echo back on
+            # .../hw_buttons/<side>/set, and the firmware republishes the
+            # template binary_sensor state; either updates the reported
+            # state (no extra event -- set_hw_button records its own, and
+            # an external publisher's press is visible here as state).
+            mb = re.match(r"^([^/]+)/(?:hw_buttons/(left|right)/set|binary_sensor/(left|right)_button/state)$", topic)
+            if mb:
+                side = mb.group(2) or mb.group(3)
+                if payload in ("ON", "OFF"):
+                    dev_id = self._device_id_for_prefix(mb.group(1))
+                    self.hw_buttons.setdefault(dev_id, {"left": False, "right": False})[side] = (payload == "ON")
 
     def record_touch(self, kind, x, y, device=None):
         with self.lock:
@@ -1146,6 +1293,39 @@ class Dashboard:
             s = dict(self.touch_stats)
         s["avg_ms"] = round(s["total_ms"] / s["count"], 2) if s["count"] else None
         return s
+
+    def _device_id_for_prefix(self, prefix):
+        for d in self.registry.list():
+            if d.get("name") == prefix:
+                return d["id"]
+        return prefix
+
+    def hw_button_state(self, device_id=None):
+        device = self.get_device(device_id)
+        with self.lock:
+            state = dict(self.hw_buttons.get(device["id"], {}))
+        return {"left": bool(state.get("left")), "right": bool(state.get("right"))}
+
+    def set_hw_button(self, button=None, pressed=None, event=None, kind=None, device_id=None):
+        """Publish one hardware-button level (press/release) over MQTT.
+
+        The QEMU firmware's template binary_sensors turn the level back
+        into the upstream on_multi_click/on_release events. The publish
+        must succeed before any state/event is recorded -- a dead broker
+        surfaces as an exception (HTTP 502), never a faked press."""
+        side, is_pressed, ev = normalize_hw_button(button, pressed, event, kind)
+        device = self.get_device(device_id)
+        topic = hw_button_topic(device["name"], side)
+        payload = hw_button_payload(is_pressed)
+        self.mqtt_publish_fn(self.mqtt_host, self.mqtt_port, topic, payload)
+        with self.lock:
+            self.hw_buttons.setdefault(device["id"], {"left": False, "right": False})[side] = is_pressed
+            self.hw_events.append({"time": time.strftime("%H:%M:%S"), "device": device["id"],
+                                   "event": f"button {side} {ev}"})
+            del self.hw_events[:-100]
+        return {"button": side, "pressed": is_pressed, "event": ev,
+                "device": device["id"], "topic": topic, "payload": payload,
+                "hw_buttons": self.hw_button_state(device["id"])}
 
     def mqtt_value(self, topic):
         with self.lock:
@@ -1187,6 +1367,7 @@ class Dashboard:
                 "running": containers.get("esp32-emulator", {}).get("state") == "running",
                 "firmware": self.store.list(device["id"], device.get("legacy", False)),
                 "mqtt": self.mqtt_state(device["name"]),
+                "hw_buttons": self.hw_button_state(device["id"]),
                 "display": {"page": page.get("page") if page else None,
                             "uart_recent": page.get("commands", []) if page else [],
                             "errors": page.get("errors") if page else None},
@@ -1466,6 +1647,12 @@ class Dashboard:
                         r.read()
                     self.record_touch_latency((time.monotonic() - t1) * 1000)
                     detail = f"touch {kind} ({x},{y}) proxied to viewer"
+                elif action == "hw_button":
+                    res = self.set_hw_button(step.get("button"), step.get("pressed"),
+                                             step.get("event"), step.get("kind"),
+                                             device_id=device["id"])
+                    detail = (f"button {res['button']} {res['event']} published on "
+                              f"{res['topic']} ({res['payload']})")
                 elif action == "wait":
                     secs = float(step.get("seconds", 0))
                     if secs < 0 or secs > 300:
@@ -1655,6 +1842,18 @@ label.field{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;colo
   font-size:10px;font-weight:700;letter-spacing:.22em;text-transform:uppercase;padding:0 4px 9px}
 .led{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399}
 body.stale .led{background:#f87171;box-shadow:0 0 8px #f87171}
+/* hardware buttons below the display */
+.hw-buttons{display:flex;justify-content:space-between;align-items:center;padding:10px 4px 2px;gap:12px}
+.hw-btn{display:inline-flex;align-items:center;gap:8px;border:1px solid #2c2c2c;border-radius:999px;
+  background:linear-gradient(#262626,#171717);color:#cfcfc8;padding:8px 18px;font-size:11px;font-weight:700;
+  letter-spacing:.18em;text-transform:uppercase;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 2px 6px rgba(0,0,0,.45)}
+.hw-btn:hover{border-color:#4a4a4a;color:#fff}
+.hw-btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff;transform:translateY(1px);
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.35)}
+.hw-btn:disabled{opacity:.45;cursor:not-allowed}
+.hw-hint{color:#8f8f88;font-size:10px;font-weight:700;letter-spacing:.22em;text-transform:uppercase}
+@media (max-width:480px){.hw-hint{display:none}}
 .stage-sizer{margin:0 auto;transition:width .18s ease}
 #stage-card[data-zoom="fit"] .stage-sizer{width:min(100%,1008px)}
 #stage-card[data-zoom="100"] .stage-sizer{width:508px}
@@ -1750,6 +1949,13 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
             <div id="touch-dot" aria-hidden="true"></div>
             <div id="boot"><div><div class="spinner"></div><p>Waiting for display…</p><small>first frame takes a moment after boot</small></div></div>
             <div id="stalechip" hidden>Dashboard unreachable — retrying…</div>
+          </div>
+          <div class="hw-buttons" role="group" aria-label="Hardware buttons below the display">
+            <button type="button" class="hw-btn" id="hw-left" data-hw-button="left" aria-pressed="false"
+                    aria-label="Left hardware button" title="Hold to press (z)">Left <kbd>z</kbd></button>
+            <span class="hw-hint" aria-hidden="true">hold to press</span>
+            <button type="button" class="hw-btn" id="hw-right" data-hw-button="right" aria-pressed="false"
+                    aria-label="Right hardware button" title="Hold to press (x)">Right <kbd>x</kbd></button>
           </div>
         </div>
        </div>
@@ -1871,7 +2077,7 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
   </details>
 </main>
 <footer>
-  <span><kbd>f</kbd> fullscreen · <kbd>t</kbd> theme · <kbd>p</kbd> pause live updates</span>
+  <span><kbd>f</kbd> fullscreen · <kbd>t</kbd> theme · <kbd>p</kbd> pause live updates · <kbd>z</kbd>/<kbd>x</kbd> hold left/right hardware buttons</span>
   <span>Virtual NSPanel Lab · click the screen to touch the panel</span>
 </footer>
 <script>
@@ -1894,6 +2100,41 @@ async function copyText(text,btn){
 document.querySelectorAll('[data-copy]').forEach(b=>{b.onclick=e=>{
   e.stopPropagation();copyText($(b.dataset.copy).textContent,b);
 }});
+
+/* hardware buttons below the display: hold (mouse/touch, or z/x keys) =
+   press, let go = release. POSTs are serialized on hwChain like touch
+   (the firmware's short/long/double-click timing depends on the real
+   hold duration, so down must land before up). */
+const HWBTNS={left:$('hw-left'),right:$('hw-right')};
+let hwHeld={left:false,right:false},hwChain=Promise.resolve();
+function hwButton(side,pressed){
+  if(hwHeld[side]===pressed)return hwChain;
+  hwHeld[side]=pressed;
+  const el=HWBTNS[side];if(el)el.setAttribute('aria-pressed',String(pressed));
+  const cap=$('touch-coords');if(cap)cap.textContent='button '+side+(pressed?' press':' release');
+  hwChain=hwChain.then(async()=>{
+    const r=await fetch('/api/hw-button',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(devBody({button:side,pressed}))}).catch(()=>null);
+    if(!r||!r.ok){hwHeld[side]=false;const e2=HWBTNS[side];if(e2)e2.setAttribute('aria-pressed','false');}
+    refresh();
+  }).catch(()=>{});
+  return hwChain;
+}
+for(const side of ['left','right']){
+  const el=HWBTNS[side];if(!el)continue;
+  el.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'&&e.button!==0)return;
+    try{el.setPointerCapture(e.pointerId)}catch(err){}
+    hwButton(side,true);e.preventDefault();
+  });
+  const rel=()=>{if(hwHeld[side])hwButton(side,false)};
+  el.addEventListener('pointerup',rel);
+  el.addEventListener('pointercancel',rel);
+  el.addEventListener('lostpointercapture',rel);
+  el.addEventListener('contextmenu',e=>e.preventDefault());
+  el.addEventListener('click',e=>{if(e.detail===0){hwButton(side,true);setTimeout(()=>hwButton(side,false),150)}});
+}
+window.addEventListener('blur',()=>{hwButton('left',false);hwButton('right',false)});
 
 /* theme */
 const root=document.documentElement,mq=window.matchMedia("(prefers-color-scheme: dark)");
@@ -2012,6 +2253,10 @@ async function refresh(){
     ['relays: '+Object.entries(s.mqtt.relays||{}).map(([k,v])=>k.replace('relay_','R')+' '+v).join(' · '),'']
     ].map(([x,c])=>`<span class="chip ${c}">${x}</span>`).join(' ');
   $('pg').textContent='display page: '+s.display.page;
+  if(s.hw_buttons)for(const side of ['left','right']){
+    const el=HWBTNS[side];
+    if(el&&!hwHeld[side])el.setAttribute('aria-pressed',String(!!s.hw_buttons[side]));
+  }
   $('screen').alt='Virtual NSPanel display, page '+s.display.page;
   $('screen').src='/display/frame.png?'+(dq()?dq()+'&':'')+'t='+Date.now();
   $('frame-dl').href='/display/frame.png?'+(dq()?dq()+'&':'')+'t='+Date.now();
@@ -2066,6 +2311,13 @@ document.addEventListener('keydown',e=>{
   if(k==='f')toggleFs();
   else if(k==='t')toggleTheme();
   else if(k==='p')toggleLive();
+  else if(k==='z'){if(!e.repeat)hwButton('left',true);}
+  else if(k==='x'){if(!e.repeat)hwButton('right',true);}
+});
+document.addEventListener('keyup',e=>{
+  const k=e.key.toLowerCase();
+  if(k==='z')hwButton('left',false);
+  else if(k==='x')hwButton('right',false);
 });
 </script>
 </body></html>
@@ -2094,6 +2346,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        # The viewer page (:8080) posts hardware-button levels here
+        # cross-origin; without CORS the browser blocks that fetch before
+        # it ever reaches the handler (the dashboard page is same-origin).
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -2102,6 +2360,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _json_body(self):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+    def do_OPTIONS(self):
+        # CORS preflight (viewer page -> dashboard hw-button POST).
+        return self._send(204, b"")
 
     def do_GET(self):
         dash = self.dash
@@ -2231,6 +2493,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = self._proxy("/touch", "POST", json.dumps(body).encode(), device_id=dev_id)
                 dash.record_touch_latency((time.monotonic() - t0) * 1000)
                 return result
+            if q.path == "/api/hw-button":
+                body = self._json_body()
+                dev_id = body.pop("device", None)
+                try:
+                    res = dash.set_hw_button(body.get("button"), body.get("pressed"),
+                                             body.get("event"), body.get("kind"),
+                                             device_id=dev_id)
+                except (OSError, RuntimeError) as e:
+                    return self._send(502, {"error": f"mqtt publish failed: {e}"})
+                return self._send(200, res)
         except ValueError as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:

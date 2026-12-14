@@ -8,7 +8,8 @@ Structural checks (host-runnable, no Docker, no network):
     (bootloader@0x1000, partition table@0x8000, factory app@0x10000, 0xFF pad).
   - efuse.make_efuse yields the 124 B ECO3 image with the burnt custom MAC.
   - patch_qemu_variant transforms a synthetic NSPanel-Easy tree correctly
-    (wifi -> OPENETH Ethernet, ADC NTC -> template sensor).
+    (wifi -> OPENETH Ethernet, ADC NTC -> template sensor, hardware
+    buttons gpio -> MQTT-driven template binary_sensors).
   - docker-compose.yml wires mosquitto (fixed lab IP) + esp32 env routing.
 
 Live checks (opt-in, SKIP -- never fake -- when unavailable):
@@ -166,6 +167,29 @@ def test_patcher():
             "    update_interval: 1s\n"
             "    internal: true\n"
         ),
+        "nspanel_esphome_hw_buttons.yaml": (
+            "binary_sensor:\n"
+            "  - name: Left Button  # LEFT BUTTON BELOW DISPLAY\n"
+            "    platform: gpio\n"
+            "    id: left_button\n"
+            "    pin: ${GPIO_BUTTON_LEFT_PIN}\n"
+            "    filters: ${_left_button_filters}\n"
+            "    on_multi_click:\n"
+            "      - timing: []\n"
+            "    on_release:\n"
+            "      then: []\n"
+            "  - name: Right Button  # RIGHT BUTTON BELOW DISPLAY\n"
+            "    platform: gpio\n"
+            "    id: right_button\n"
+            "    pin: ${GPIO_BUTTON_RIGHT_PIN}\n"
+            "    on_multi_click:\n"
+            "      - timing: []\n"
+            "    on_release:\n"
+            "      then: []\n"
+            "globals:\n"
+            "  - id: buttons_color_on\n"
+            "    type: uint16_t\n"
+        ),
     }
     with tempfile.TemporaryDirectory() as tmp:
         os.makedirs(os.path.join(tmp, "esphome"))
@@ -185,6 +209,15 @@ def test_patcher():
         check("partial wifi block dropped", "wifi:" not in mem)
         temp = open(os.path.join(tmp, "esphome", "nspanel_esphome_hw_temperature.yaml")).read()
         check("adc -> template sensor", "platform: template" in temp and "platform: adc" not in temp)
+        btn = open(os.path.join(tmp, "esphome", "nspanel_esphome_hw_buttons.yaml")).read()
+        check("hw buttons gpio -> template (MQTT globals)",
+              btn.count("platform: template") == 2 and "platform: gpio" not in btn
+              and "id: hw_button_left_pressed" in btn and "id: hw_button_right_pressed" in btn
+              and "return id(hw_button_left_pressed);" in btn
+              and "return id(hw_button_right_pressed);" in btn)
+        check("hw button click logic preserved",
+              btn.count("on_multi_click:") == 2 and btn.count("on_release:") == 2
+              and "id: left_button" in btn and "id: right_button" in btn)
 
 
 # --- 2. live checks (opt-in) ---

@@ -31,3 +31,23 @@ mqtt:
   port: 1883
   discovery: true
   discovery_prefix: homeassistant
+  # Hardware buttons below the display (Milestone 1 substitution, like the
+  # ADC template): QEMU's ESP32 GPIO model has no external input, so the
+  # dashboard/viewer buttons publish the level here and the template
+  # binary_sensors (patch_qemu_variant.py) feed the upstream
+  # on_multi_click/on_release logic unchanged. Payloads: ON/on/1/true/
+  # press/down = pressed, anything else = released. The topic embeds
+  # ${device_name} at compile time, so patch_identity.py's in-place rename
+  # rewrites it per device like every other baked topic. Not retained:
+  # a level held across a firmware reboot must not latch a stuck press.
+  on_message:
+    - topic: "${device_name}/hw_buttons/left/set"
+      qos: 0
+      then:
+        - lambda: |-
+            id(hw_button_left_pressed) = (x == "ON" || x == "on" || x == "1" || x == "true" || x == "press" || x == "down");
+    - topic: "${device_name}/hw_buttons/right/set"
+      qos: 0
+      then:
+        - lambda: |-
+            id(hw_button_right_pressed) = (x == "ON" || x == "on" || x == "1" || x == "true" || x == "press" || x == "down");

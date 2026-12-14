@@ -16,6 +16,15 @@ Edits (exact-string, fails loudly if an anchor drifts):
     QEMU's esp32 machine never sets the SAR ADC conversion-done bit, so
     `adc_oneshot_hal_convert()` spins forever in loop() (verified by PC
     sampling). Everything downstream (resistance/NTC) is unchanged.
+  - the two hardware buttons `platform: gpio` -> `platform: template`
+    (value from a bool global the QEMU yaml's `mqtt.on_message` sets from
+    `<device>/hw_buttons/<left|right>/set` ON/OFF payloads): QEMU's esp32
+    GPIO model has no external input at all (undriven pins reflect the
+    pull-up state), so a real pin press can never reach the firmware.
+    Same substitution pattern as the ADC: the upstream `on_multi_click` /
+    `on_release` logic (short/long/double click, relay toggle, screen
+    wake) is untouched and runs on the template sensor's state changes.
+    The dashboard/viewer buttons below the display publish those topics.
 
 Usage: python3 patch_qemu_variant.py <nspanel-easy-checkout-dir>
 """
@@ -86,6 +95,52 @@ def main():
     if adc_anchor not in ttext:
         sys.exit("ntc_source adc anchor not found")
     temp.write_text(ttext.replace(adc_anchor, template_src))
+
+    # Hardware buttons (GPIO14 left / GPIO27 right, active-low, upstream):
+    # QEMU esp32 GPIO inputs are undriven, so drive the same binary_sensor
+    # definitions (ids, filters, on_multi_click/on_release) from globals
+    # set via MQTT (nspanel_esphome_qemu.yaml on_message). Fail loudly if
+    # any anchor drifts.
+    btn = root / "esphome" / "nspanel_esphome_hw_buttons.yaml"
+    btext = btn.read_text()
+    for side, pin in (("left", "GPIO_BUTTON_LEFT_PIN"),
+                      ("right", "GPIO_BUTTON_RIGHT_PIN")):
+        anchor_btn = (
+            f"    platform: gpio\n"
+            f"    id: {side}_button\n"
+            f"    pin: ${{{pin}}}\n"
+        )
+        template_btn = (
+            f"    platform: template\n"
+            f"    id: {side}_button\n"
+            f"    lambda: |-\n"
+            f"      return id(hw_button_{side}_pressed);\n"
+        )
+        if anchor_btn not in btext:
+            sys.exit(f"{side}_button gpio anchor not found")
+        btext = btext.replace(anchor_btn, template_btn)
+    globals_anchor = "globals:\n  - id: buttons_color_on\n"
+    if globals_anchor not in btext:
+        sys.exit("hw_buttons globals anchor not found")
+    hw_globals = (
+        "globals:\n"
+        "  # QEMU variant: physical-button levels injected via MQTT\n"
+        "  # (<device>/hw_buttons/<side>/set, ON/OFF) -- see patch docstring.\n"
+        "  # restore_value false: a press held across a reboot must not latch.\n"
+        "  - id: hw_button_left_pressed\n"
+        "    type: bool\n"
+        "    restore_value: false\n"
+        "    initial_value: 'false'\n"
+        "\n"
+        "  - id: hw_button_right_pressed\n"
+        "    type: bool\n"
+        "    restore_value: false\n"
+        "    initial_value: 'false'\n"
+        "\n"
+        "  - id: buttons_color_on\n"
+    )
+    btext = btext.replace(globals_anchor, hw_globals, 1)
+    btn.write_text(btext)
 
     head, sep, tail = text.partition("\nwifi:\n  id: wifi_component\n")
     if not sep:
