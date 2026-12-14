@@ -95,15 +95,16 @@ aside{display:grid;gap:16px;min-width:0}
   font-size:10px;font-weight:700;letter-spacing:.22em;text-transform:uppercase;padding:0 4px 9px}
 .led{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399}
 body.stale .led{background:#f87171;box-shadow:0 0 8px #f87171}
-.screen-wrap{position:relative;margin:0 auto;background:#000;border-radius:8px;overflow:hidden;transition:width .18s ease;aspect-ratio:3/2}
-#stage-card[data-zoom="fit"] .screen-wrap{width:min(100%,980px)}
-#stage-card[data-zoom="100"] .screen-wrap{width:480px;max-width:none}
-#stage-card[data-zoom="150"] .screen-wrap{width:720px;max-width:none}
-#stage-card:fullscreen[data-zoom="fit"] .screen-wrap,
-#stage-card:fullscreen[data-zoom="100"] .screen-wrap,
-#stage-card:fullscreen[data-zoom="150"] .screen-wrap{width:min(1180px,94vw,calc((100vh - 190px)*1.5))}
+.stage-sizer{margin:0 auto;transition:width .18s ease}
+#stage-card[data-zoom="fit"] .stage-sizer{width:min(100%,1008px)}
+#stage-card[data-zoom="100"] .stage-sizer{width:508px}
+#stage-card[data-zoom="150"] .stage-sizer{width:748px}
+#stage-card:fullscreen[data-zoom="fit"] .stage-sizer{width:min(1208px,94vw,calc((100vh - 170px)*1.5))}
+#stage-card:fullscreen[data-zoom="100"] .stage-sizer{width:min(508px,94vw)}
+#stage-card:fullscreen[data-zoom="150"] .stage-sizer{width:min(1812px,141vw,calc((100vh - 170px)*2.25))}
+.screen-wrap{position:relative;width:100%;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:3/2}
 #stage-card:fullscreen .bezel{margin:auto;width:100%}
-.stage-scroll{overflow-x:auto}
+.stage-scroll{overflow-x:auto;padding-bottom:14px}
 #frame{position:absolute;inset:0;display:block;width:100%;height:100%;background:#000;image-rendering:pixelated;
   touch-action:none;cursor:pointer;user-select:none;-webkit-user-drag:none}
 #frame:active{cursor:grabbing}
@@ -175,7 +176,7 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
   padding:0 5px;font:11px ui-monospace,monospace;color:var(--fg)}
 @media (prefers-reduced-motion: reduce){
   .pill.ok .dot,#boot .spinner,#touch-dot.show::after,pre.log.flash{animation:none}
-  .screen-wrap,#touch-dot,details.card>summary .chev{transition:none}
+  .stage-sizer,#touch-dot,details.card>summary .chev{transition:none}
 }
 </style>
 </head>
@@ -203,6 +204,7 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
 <main>
   <section class="card" id="stage-card" data-zoom="fit" aria-label="Virtual display">
     <div class="stage-scroll">
+     <div class="stage-sizer">
       <div class="bezel">
         <div class="bezel-top"><span>Virtual NSPanel</span><span class="led" aria-hidden="true"></span></div>
         <div class="screen-wrap" id="screen-wrap">
@@ -211,7 +213,8 @@ kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px
           <div id="boot"><div><div class="spinner"></div><p>Waiting for display…</p><small>first frame takes a moment after boot</small></div></div>
           <div id="stalechip" hidden>Viewer unreachable — reconnecting…</div>
         </div>
-      </div>
+       </div>
+     </div>
     </div>
     <div class="caption">
       <span id="touch-coords">click / drag = touch</span>

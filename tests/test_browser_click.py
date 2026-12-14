@@ -96,6 +96,9 @@ def test_structure():
           and 'fetch("/state")' in vp and '"/frame.png?v="' in vp and '"/touch"' in vp)
     check("viewer page: dashboard link token + bezel stage",
           "__DASHBOARD_URL__" in vp and 'class="bezel"' in vp and 'data-theme' in vp)
+    check("viewer page: zoom resizes stage-sizer (bezel follows, no crop)",
+          'class="stage-sizer"' in vp and '[data-zoom="150"] .stage-sizer' in vp
+          and '[data-zoom="100"] .stage-sizer' in vp)
     check("stand-in page escapes interpolated values",
           "html.escape" in run_emu)
 

@@ -159,6 +159,8 @@ def test_structure():
     check("dashboard page: bezel stage + theme toggle + shared tokens",
           'id="screen"' in dash_src and 'class="bezel"' in dash_src
           and "data-theme" in dash_src and "vns-theme" in dash_src)
+    check("dashboard page: zoom resizes stage-sizer (bezel follows, no crop)",
+          'class="stage-sizer"' in dash_src and '[data-zoom="150"] .stage-sizer' in dash_src)
     check("dashboard page: no external assets (offline, stdlib only)",
           "cdn." not in dash_src and "unpkg" not in dash_src and "tailwind" not in dash_src.lower())
 
