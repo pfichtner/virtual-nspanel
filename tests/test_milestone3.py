@@ -64,8 +64,9 @@ def test_structure():
           "hostfwd=tcp::6053-10.0.2.15:6053" in runsh)
 
     compose = open(os.path.join(ROOT, "docker-compose.yml")).read()
-    check("compose homeassistant service (build, 8123, config bind mount)",
-          "build: ./services/homeassistant" in compose
+    check("compose homeassistant service (upstream parent, 8123, config bind mount)",
+          "image: homeassistant/home-assistant:2026.12.1" in compose
+          and "build: ./services/homeassistant" not in compose
           and '"8123:8123"' in compose
           and "./services/homeassistant/config:/config" in compose)
     check("compose publishes panel API 6053 on esp32-emulator",
@@ -121,7 +122,8 @@ def test_structure():
           report_display_frames() == want)
 
     ha_dockerfile = open(os.path.join(HA_DIR, "Dockerfile")).read()
-    check("HA image bakes config skeleton", "COPY config/ /config/" in ha_dockerfile)
+    check("HA standalone Dockerfile bakes config skeleton (compose uses parent+mount)",
+          "COPY config/ /config/" in ha_dockerfile)
     check("README.milestone3.md exists",
           os.path.isfile(os.path.join(ROOT, "README.milestone3.md")))
 

@@ -147,9 +147,12 @@ def test_structure():
         check(f"esp32 {label}", needle in runsh)
 
     compose = open(os.path.join(ROOT, "docker-compose.yml")).read()
-    check("compose web-dashboard service (build, 8090, socket, volume)",
-          "build: ./services/web-dashboard" in compose and '"8090:8090"' in compose
+    check("compose web-dashboard service (parent python, 8090, socket, volume, source mount)",
+          "image: python:3.12-slim" in compose
+          and "build: ./services/web-dashboard" not in compose
+          and '"8090:8090"' in compose
           and "/var/run/docker.sock:/var/run/docker.sock" in compose
+          and "./services/web-dashboard:/app:ro" in compose
           and "firmware-store:/data/firmware" in compose)
     check("compose esp32 mounts firmware-store writable (QEMU flash is rw)",
           "firmware-store:/firmware" in compose and "firmware-store:/firmware:ro" not in compose)
@@ -165,7 +168,7 @@ def test_structure():
           "cdn." not in dash_src and "unpkg" not in dash_src and "tailwind" not in dash_src.lower())
 
     dockerfile = open(os.path.join(DASH_DIR, "Dockerfile")).read()
-    check("dashboard image: stdlib python + dashboard.py only",
+    check("dashboard standalone Dockerfile: stdlib python + dashboard.py only",
           "FROM python:3.12-slim" in dockerfile and "COPY dashboard.py" in dockerfile)
     check("README.milestone4.md exists",
           os.path.isfile(os.path.join(ROOT, "README.milestone4.md")))

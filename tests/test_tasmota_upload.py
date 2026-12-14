@@ -263,7 +263,8 @@ def test_structure():
           "nspanel|custom" in runsh)
     compose = open(os.path.join(ROOT, "docker-compose.yml")).read()
     check("compose/dashboard on :8090 (the page this browser test drives)",
-          '"8090:8090"' in compose and "build: ./services/web-dashboard" in compose)
+          '"8090:8090"' in compose and "./services/web-dashboard:/app:ro" in compose
+          and "build: ./services/web-dashboard" not in compose)
     here = open(__file__).read()
     check("this test wires latest-resolution + both live modes + selenium",
           "ota.tasmota.com/tasmota32/release" in here

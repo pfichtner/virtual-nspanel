@@ -52,8 +52,10 @@ MQTT_PORT (1883), DEVICE_NAME / MQTT_PREFIX (nspanel-emu),
 ESP32_CONTAINER / NEXTION_CONTAINER (plain-docker names; compose containers
 are found by compose service label when these are unset), DASHBOARD_TOKEN,
 ESP32_IMAGE / NEXTION_IMAGE (images for created panels),
-LAB_NETWORK / FIRMWARE_VOLUME (overrides for discovery; default: inferred
-from this container's own inspect).
+LAB_NETWORK / FIRMWARE_VOLUME / REPO_ROOT (overrides for discovery;
+default: inferred from this container's own inspect -- REPO_ROOT is the
+host checkout path whose source files are then bind-mounted into created
+panels, mirroring the compose mounts; undiscovered -> baked image copies).
 """
 
 import hashlib
@@ -450,6 +452,22 @@ class DockerClient:
         for m in (info or {}).get("Mounts") or []:
             if m.get("Destination") == dest and m.get("Name"):
                 return m["Name"]
+        return None
+
+    def discover_repo_root(self, explicit=None):
+        """Host checkout path: explicit env, else the parent of this
+        container's bind-mounted services/web-dashboard source dir
+        (self-inspect; compose mounts it at /app). None when running from
+        a baked image -- created panels then use the images' baked copies
+        of the source instead of host bind mounts."""
+        if explicit:
+            return explicit
+        info = self.inspect(socket.gethostname())
+        suffix = "/services/web-dashboard"
+        for m in (info or {}).get("Mounts") or []:
+            src = m.get("Source") or ""
+            if src.rstrip("/").endswith(suffix):
+                return src.rstrip("/")[:-len(suffix)] or "/"
         return None
 
 
@@ -1078,7 +1096,7 @@ class Dashboard:
                  mqtt_host="mosquitto", mqtt_port=1883, mqtt_publisher=None,
                  esp32_image="virtual-nspanel/esp32-emulator",
                  nextion_image="virtual-nspanel/nextion-emulator",
-                 lab_network=None, firmware_volume=None):
+                 lab_network=None, firmware_volume=None, repo_root=None):
         self.store = FirmwareStore(firmware_dir)
         self.docker = docker
         self.nextion_http = nextion_http.rstrip("/")
@@ -1088,6 +1106,7 @@ class Dashboard:
         self.nextion_image = nextion_image
         self.lab_network = lab_network
         self.firmware_volume = firmware_volume
+        self.repo_root = repo_root
         self.mqtt_host = mqtt_host
         self.mqtt_port = int(mqtt_port)
         # Injectable for host tests (fake broker/publisher); production
@@ -1160,6 +1179,25 @@ class Dashboard:
             if not volume:
                 raise RuntimeError("cannot discover the firmware volume (no FIRMWARE_VOLUME "
                                    "env and no mount at /data/firmware); set FIRMWARE_VOLUME")
+            # Mirror the compose source mounts when the host checkout is
+            # discoverable, so created panels run the same live source as
+            # the compose panel (restart picks up edits, no image rebuild).
+            # Undiscovered (baked dashboard image): no binds -- the images'
+            # baked copies serve, exactly as before. Keep these lists in
+            # sync with the volumes in docker-compose.yml.
+            repo = self.repo_root
+            if not repo and self.docker:
+                disc = getattr(self.docker, "discover_repo_root", None)
+                repo = disc() if disc else None
+            nxt_binds = esp_binds = []
+            if repo:
+                nxt_binds = [f"{repo}/nspanel:/app/nspanel:ro",
+                             f"{repo}/run_emulator.py:/app/run_emulator.py:ro",
+                             f"{repo}/viewer_page.py:/app/viewer_page.py:ro",
+                             f"{repo}/serial_test.py:/app/serial_test.py:ro",
+                             f"{repo}/displays:/app/displays:ro"]
+                esp_binds = [f"{repo}/services/esp32-emulator/run.sh:/opt/run.sh:ro",
+                             f"{repo}/services/esp32-emulator/patch_identity.py:/opt/patch_identity.py:ro"]
             esp_name, nxt_name = f"vnp-{name}-esp32", f"vnp-{name}-nextion"
             ports = {k: self.registry.alloc_port(k) for k in PORT_BASES}
             seed = self.registry.alloc_seed()
@@ -1174,6 +1212,7 @@ class Dashboard:
                          "--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi",
                          "--start-page", ""],
                     labels={**labels, "virtual-nspanel.role": "nextion"},
+                    binds=nxt_binds,
                     ports={5000: ports["uart"], 8080: ports["viewer"]}, network=network)
                 created.append(nxt_name)
                 # Marker first: the esp32 container reads it at start.
@@ -1190,7 +1229,7 @@ class Dashboard:
                          f"DEVICE_ID={name}", f"DEVICE_NAME={name}",
                          f"DEVICE_MAC_SEED={seed}", f"NEXTION_TCP={nxt_name}:5000"],
                     labels={**labels, "virtual-nspanel.role": "esp32"},
-                    binds=[f"{volume}:/firmware"], ports={6053: ports["api"]},
+                    binds=[f"{volume}:/firmware"] + esp_binds, ports={6053: ports["api"]},
                     network=network, stdin=True)
                 created.append(esp_name)
             except Exception:
@@ -2585,7 +2624,8 @@ def main():
         esp32_image=os.environ.get("ESP32_IMAGE", "virtual-nspanel/esp32-emulator"),
         nextion_image=os.environ.get("NEXTION_IMAGE", "virtual-nspanel/nextion-emulator"),
         lab_network=os.environ.get("LAB_NETWORK") or None,
-        firmware_volume=os.environ.get("FIRMWARE_VOLUME") or None)
+        firmware_volume=os.environ.get("FIRMWARE_VOLUME") or None,
+        repo_root=os.environ.get("REPO_ROOT") or None)
     port = int(os.environ.get("PORT") or os.environ.get("DASHBOARD_PORT", "8090"))
     host = os.environ.get("HOST", "0.0.0.0")
     srv = make_server(dash, host, port)

@@ -8,7 +8,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY nspanel/ /app/nspanel/
 COPY run_emulator.py serial_test.py viewer_page.py /app/
 # Bake the real NSPanel .HMI in: --hmi-path must work with no bind mount
-# (Milestone 2 measured compose mounts failing on overlay hosts).
+# (Milestone 2 measured compose mounts failing on overlay hosts; that no
+# longer reproduces, and docker-compose.yml now bind-mounts the source +
+# HMI over these copies for live edits. The baked copies remain the
+# fallback that makes plain `docker run` and dashboard-created panels --
+# which mount nothing unless the dashboard discovers the repo -- work.)
 COPY displays/hmi/ /app/displays/hmi/
 EXPOSE 5000 8080
 # 5000 = UART bridge (serial-compatible TCP), 8080 = browser render

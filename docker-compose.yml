@@ -13,15 +13,37 @@
 # nextion-emulator above: /api/diagnostics, firmware snapshots and scenario
 # runs in the dashboard; the nextion UART tap sidecar is internal-only
 # (viewer port + 1, reached by the dashboard over lab DNS, not published).
+#
+# Image strategy: build only what cannot be bind-mounted, mount the rest.
+#   - mosquitto / homeassistant / web-dashboard: NO build -- upstream parent
+#     image + bind-mounted config/code (editing needs only a restart).
+#     Their Dockerfiles remain only for standalone `docker run` images used
+#     by the opt-in live test harnesses; compose does not build them.
+#   - nextion-emulator: build is only for the pip deps (nextion-tools);
+#     source + HMI are bind-mounted over the baked copies (which remain as
+#     the fallback for plain `docker run` / dashboard-created panels).
+#   - esp32-emulator: the build produces real artifacts that are not in the
+#     repo (verified QEMU tarball, MicroPython flash, ESPHome-compiled
+#     NSPanel firmware), so it stays; only its launcher scripts
+#     (run.sh / patch_identity.py) are bind-mounted for live edits.
 services:
   nextion-emulator:
-     build: .
+     build: .            # deps only in practice: pip layer is cached, code COPYs are the baked fallback
      image: virtual-nspanel/nextion-emulator
      ports:
         - "5000:5000"     # UART bridge (serial-compatible TCP endpoint)
         - "8080:8080"     # browser render
-     # No bind mounts: the image bakes nspanel/ and displays/hmi/ in (Milestone 2
-     # measured host bind mounts failing on overlay filesystems).
+     # Source + HMI bind-mounted (ro) over the baked copies, so code edits
+     # need only `docker compose restart nextion-emulator`, no rebuild.
+     # (Milestone 2 measured single-file host mounts failing on an overlay
+     # host; that no longer reproduces -- verified for mosquitto.conf and
+     # these mounts. If it ever returns, the baked copies still work.)
+     volumes:
+        - ./nspanel:/app/nspanel:ro
+        - ./run_emulator.py:/app/run_emulator.py:ro
+        - ./viewer_page.py:/app/viewer_page.py:ro
+        - ./serial_test.py:/app/serial_test.py:ro
+        - ./displays:/app/displays:ro
      # Load the real NSPanel (EU, NX4832F035) HMI into the real engine so 8080 shows
      # the live screen, not the inspection table. Drop --hmi-path for the stand-in Hmi.
      # --start-page "" : stay on the boot splash like real hardware, so the
@@ -33,10 +55,12 @@ services:
   # Milestone 1 Phase 3: MQTT broker for the emulated panel. Fixed lab IP so
   # the firmware (built with MQTT_BROKER_IP) can dial it through QEMU NAT.
   mosquitto:
-     build: ./services/mosquitto   # bakes mosquitto.conf in (no bind mount, see above)
-     image: virtual-nspanel/mosquitto
+     image: eclipse-mosquitto:2.0.20   # upstream parent, pinned as in services/mosquitto/Dockerfile
      ports:
         - "1883:1883"
+     volumes:
+        - ./services/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+        # (:ro makes the image entrypoint's chown log a harmless warning)
      networks:
         lab:
            ipv4_address: 172.30.0.10
@@ -61,14 +85,21 @@ services:
                           # homeassistant service uses the lab DNS name instead
      volumes:
         - firmware-store:/firmware   # dashboard uploads + selected.env; writable: QEMU opens flash rw (otadata/NVS)
+        # Launcher scripts bind-mounted (ro) over the baked copies so they
+        # can be edited without rebuilding the firmware/QEMU artifacts
+        # (run.sh is +x on the host, which the entrypoint relies on).
+        - ./services/esp32-emulator/run.sh:/opt/run.sh:ro
+        - ./services/esp32-emulator/patch_identity.py:/opt/patch_identity.py:ro
      depends_on:
         - mosquitto
         - nextion-emulator
      networks: [lab]
      stdin_open: true
 
-  # Milestone 3 (Stage 5): Home Assistant bound to the panel. Baked minimal
-  # config + the unmodified upstream NSPanel-Easy blueprint; after `up`, run
+  # Milestone 3 (Stage 5): Home Assistant bound to the panel. Upstream
+  # parent image directly (the old build only COPYed the config skeleton
+  # that the bind mount below always shadowed anyway), minimal config +
+  # the unmodified upstream NSPanel-Easy blueprint; after `up`, run
   #   python3 services/homeassistant/ha_setup.py --host esp32-emulator \
   #       --config-dir services/homeassistant/config
   # once to onboard HA, add the panel (ESPHome config flow) and write the
@@ -76,8 +107,7 @@ services:
   # so that write lands where HA reads it; runtime state under it is
   # gitignored (see .gitignore).
   homeassistant:
-     build: ./services/homeassistant
-     image: virtual-nspanel/homeassistant
+     image: homeassistant/home-assistant:2026.12.1   # pinned as in services/homeassistant/Dockerfile (HA_VERSION)
      ports:
         - "8123:8123"
      volumes:
@@ -96,8 +126,14 @@ services:
   # shortcut: docker.sock mount is root-equivalent on the host; set
   # DASHBOARD_TOKEN in the environment to require a token (see dashboard.py).
   web-dashboard:
-     build: ./services/web-dashboard
-     image: virtual-nspanel/web-dashboard
+     # Stdlib-only, so no build: parent interpreter + the source dir
+     # bind-mounted (ro; runtime state lives on the firmware volume).
+     # The /app mount's host source also lets the dashboard discover the
+     # repo root (DockerClient.discover_repo_root) and pass the same
+     # source binds to the panels it creates (Stage 7).
+     image: python:3.12-slim
+     working_dir: /app
+     command: ["python3", "-u", "dashboard.py"]
      ports:
         - "8090:8090"
      environment:
@@ -111,6 +147,7 @@ services:
         ESP32_IMAGE: "virtual-nspanel/esp32-emulator"
         NEXTION_IMAGE: "virtual-nspanel/nextion-emulator"
      volumes:
+        - ./services/web-dashboard:/app:ro
         - firmware-store:/data/firmware
         - /var/run/docker.sock:/var/run/docker.sock
      depends_on:

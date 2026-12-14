@@ -192,6 +192,9 @@ class FakeDocker:
     def discover_volume(self, explicit=None, dest="/data/firmware"):
         return explicit or "fwvol"
 
+    def discover_repo_root(self, explicit=None):
+        return explicit or "/host/repo"
+
     def action(self, act, device=None):
         self.actions.append((act, device["id"] if device else None))
         return [device["esp32_container"]] if device and not device.get("legacy") else ["esp32-emulator"]
@@ -226,6 +229,12 @@ def test_registry(mod):
         check("create: nextion container labelled + command",
               fake.containers_data["vnp-nspanel-02-nextion"]["labels"].get("virtual-nspanel.role") == "nextion"
               and "--hmi-path" in " ".join(fake.containers_data["vnp-nspanel-02-nextion"]["cmd"]))
+        check("create: siblings get compose-mirroring source binds (repo discovered)",
+              esp["binds"] == ["fwvol:/firmware",
+                                "/host/repo/services/esp32-emulator/run.sh:/opt/run.sh:ro",
+                                "/host/repo/services/esp32-emulator/patch_identity.py:/opt/patch_identity.py:ro"]
+              and "/host/repo/nspanel:/app/nspanel:ro" in fake.containers_data["vnp-nspanel-02-nextion"]["binds"]
+              and "/host/repo/displays:/app/displays:ro" in fake.containers_data["vnp-nspanel-02-nextion"]["binds"])
         dash2 = mod.Dashboard(td, docker=FakeDocker())
         check("registry persists across reload",
               [d["id"] for d in dash2.registry.list()] == ["nspanel-emu", "nspanel-02"])
@@ -268,6 +277,18 @@ def test_registry(mod):
             rejected = True
         check("legacy primary not deletable from dashboard", rejected)
 
+    # No discoverable repo (baked dashboard image): siblings fall back to
+    # the images' baked source copies -- firmware volume bind only.
+    class NoRepoDocker(FakeDocker):
+        discover_repo_root = None
+    with tempfile.TemporaryDirectory() as td:
+        fake2 = NoRepoDocker()
+        dash3 = mod.Dashboard(td, docker=fake2)
+        dash3.create_device("nspanel-02")
+        check("create without repo: baked-source fallback (firmware bind only)",
+              fake2.containers_data["vnp-nspanel-02-esp32"]["binds"] == ["fwvol:/firmware"]
+              and fake2.containers_data["vnp-nspanel-02-nextion"]["binds"] == [])
+
 
 def test_structure():
     print("structure:")
@@ -291,6 +312,7 @@ def test_structure():
         ("duplicate_device", "dashboard duplicate"),
         ("delete_device", "dashboard delete"),
         ("devices.json", "dashboard registry persistence"),
+        ("discover_repo_root", "dashboard repo discovery for sibling source binds"),
     ]:
         check(f"dashboard {label}", needle in dash_src)
     compose = open(os.path.join(ROOT, "docker-compose.yml")).read()

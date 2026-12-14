@@ -53,14 +53,17 @@ def test_structure():
     check("nextion image runs python3 -u (visible docker logs)", '"python3", "-u"' in dockerfile)
 
     compose = open(os.path.join(ROOT, "docker-compose.yml")).read()
-    check("compose nextion has no bind mounts", "./displays:/app/displays" not in compose
-          and "hmi_sample.json:/app" not in compose)
-    check("compose nextion loads baked real HMI",
+    check("compose nextion bind-mounts source+HMI over the baked copies",
+          "./nspanel:/app/nspanel:ro" in compose and "./displays:/app/displays:ro" in compose
+          and "./run_emulator.py:/app/run_emulator.py:ro" in compose)
+    check("compose nextion loads real HMI (mounted, baked fallback identical)",
           '"--hmi-path", "/app/displays/hmi/nspanel_landscape.hmi"' in compose)
-    check("compose mosquitto built from baked-conf image",
-          "build: ./services/mosquitto" in compose and "virtual-nspanel/mosquitto" in compose)
+    check("compose mosquitto uses parent image + bind-mounted conf (no build)",
+          "image: eclipse-mosquitto:2.0.20" in compose
+          and "./services/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" in compose
+          and "build: ./services/mosquitto" not in compose)
     mq_dockerfile = open(os.path.join(ROOT, "services", "mosquitto", "Dockerfile")).read()
-    check("mosquitto image bakes its conf",
+    check("mosquitto standalone Dockerfile still bakes its conf (docker run/harnesses)",
           "COPY mosquitto.conf /mosquitto/config/mosquitto.conf" in mq_dockerfile)
 
     adapter = open(os.path.join(ROOT, "nspanel", "nextion_tools_adapter.py")).read()
