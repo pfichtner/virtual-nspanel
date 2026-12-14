@@ -155,6 +155,15 @@ def test_structure():
           "firmware-store:/firmware" in compose and "firmware-store:/firmware:ro" not in compose)
     check("compose declares firmware-store volume", "\nvolumes:\n  firmware-store:\n" in compose)
 
+    dash_src = open(os.path.join(DASH_DIR, "dashboard.py")).read()
+    check("dashboard page: bezel stage + theme toggle + shared tokens",
+          'id="screen"' in dash_src and 'class="bezel"' in dash_src
+          and "data-theme" in dash_src and "vns-theme" in dash_src)
+    check("dashboard page: zoom resizes stage-sizer (bezel follows, no crop)",
+          'class="stage-sizer"' in dash_src and '[data-zoom="150"] .stage-sizer' in dash_src)
+    check("dashboard page: no external assets (offline, stdlib only)",
+          "cdn." not in dash_src and "unpkg" not in dash_src and "tailwind" not in dash_src.lower())
+
     dockerfile = open(os.path.join(DASH_DIR, "Dockerfile")).read()
     check("dashboard image: stdlib python + dashboard.py only",
           "FROM python:3.12-slim" in dockerfile and "COPY dashboard.py" in dockerfile)

@@ -1541,132 +1541,525 @@ def parse_multipart(body, content_type):
     return fields
 
 
-PAGE = r"""<!doctype html><title>Virtual NSPanel Lab</title>
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual NSPanel Lab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='5' width='20' height='14' rx='2' fill='%23111'/%3E%3Crect x='4' y='7' width='16' height='10' fill='%230b6bcb'/%3E%3C/svg%3E">
 <style>
-body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:1em}
-section{background:#1c1c1c;border-radius:8px;padding:1em;margin:.8em 0}
-pre{background:#000;color:#9e9;padding:.6em;overflow:auto;max-height:300px;white-space:pre-wrap}
-table{border-collapse:collapse}td,th{border:1px solid #444;padding:.25em .6em}
-button{margin:.15em} #screen{width:480px;max-width:100%;border:2px solid #444;cursor:pointer;touch-action:none}
-.chip{padding:.1em .5em;border-radius:1em;background:#333}.on{background:#263;color:#afa}
+:root{
+  --bg:#f4f4f1; --fg:#1d1d1b; --muted:#5c5c56; --panel:#ffffff; --line:#dbdad3;
+  --accent:#0b6bcb; --ok:#177245; --ok-bg:#e3f4e9; --warn:#8a5d00; --warn-bg:#fdf3d7;
+  --bad:#b3261e; --bad-bg:#fdecea; --bezel:#0b0b0b;
+  --code-bg:#151513; --code-fg:#dcdcd2;
+  --shadow:0 10px 30px rgba(25,25,18,.20),0 2px 8px rgba(25,25,18,.14);
+  --shadow-sm:0 1px 3px rgba(25,25,18,.10);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#141413; --fg:#ececea; --muted:#a8a8a0; --panel:#20201e; --line:#373731;
+    --accent:#6aa9f0; --ok:#62cc8d; --ok-bg:#14301f; --warn:#e6b94d; --warn-bg:#2e2610;
+    --bad:#f2938c; --bad-bg:#331b18; --bezel:#050505;
+    --code-bg:#0c0c0b; --code-fg:#d8d8cc;
+    --shadow:0 10px 30px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4);
+    --shadow-sm:0 1px 3px rgba(0,0,0,.5);
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#141413; --fg:#ececea; --muted:#a8a8a0; --panel:#20201e; --line:#373731;
+  --accent:#6aa9f0; --ok:#62cc8d; --ok-bg:#14301f; --warn:#e6b94d; --warn-bg:#2e2610;
+  --bad:#f2938c; --bad-bg:#331b18; --bezel:#050505;
+  --code-bg:#0c0c0b; --code-fg:#d8d8cc;
+  --shadow:0 10px 30px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4);
+  --shadow-sm:0 1px 3px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,select{font:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg.ic{width:17px;height:17px;flex:none}
+svg[hidden]{display:none!important}
+[hidden]{display:none!important}
+.topbar{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
+  padding:10px 18px;border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(8px)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.logo{display:grid;place-items:center;width:36px;height:36px;border:1px solid var(--line);
+  border-radius:10px;background:var(--panel);color:var(--accent)}
+.logo svg{width:21px;height:21px}
+.brand h1{font-size:17px;margin:0;line-height:1.15;white-space:nowrap}
+.brand .sub{font-size:12px;color:var(--muted);white-space:nowrap}
+.spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);
+  border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600;color:var(--muted)}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.pill.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
+.pill.ok .dot{background:var(--ok);animation:pulse 2.4s infinite}
+.pill.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,var(--line));background:var(--warn-bg)}
+.pill.warn .dot{background:var(--warn)}
+.pill.bad{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--line));background:var(--bad-bg)}
+.pill.bad .dot{background:var(--bad)}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+.icon-btn{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:9px;
+  border:1px solid var(--line);background:var(--panel);color:var(--fg);cursor:pointer;text-decoration:none}
+.icon-btn:hover{border-color:var(--accent);color:var(--accent)}
+main{max-width:1280px;margin:0 auto;padding:16px 18px;display:grid;gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-sm);padding:14px;min-width:0}
+.card h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 10px;font-weight:700}
+.card h3{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0}
+.small{font-size:12px;color:var(--muted)}
+.stack{display:grid;gap:16px;align-content:start}
+.panel-grid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;align-items:start}
+@media (max-width:940px){.panel-grid{grid-template-columns:minmax(0,1fr)}}
+.two-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:940px){.two-grid{grid-template-columns:minmax(0,1fr)}}
+/* controls */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);
+  background:var(--panel);color:var(--fg);border-radius:9px;padding:7px 14px;font-size:13px;font-weight:600;
+  cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{color:#fff;opacity:.92}
+.btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
+.btn.danger:hover{background:var(--bad-bg);color:var(--bad);border-color:var(--bad)}
+.btn.mini{padding:4px 11px;font-size:12px;border-radius:999px}
+.btn.wide{width:100%}
+.power-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+select,input[type="text"],input[type="search"],input:not([type]){background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;padding:7px 10px;color:var(--fg);font-size:13px;min-width:0}
+select{cursor:pointer}
+input[type="file"]{font-size:12.5px;color:var(--muted);max-width:100%}
+input[type="file"]::file-selector-button{border:1px solid var(--line);background:var(--panel);color:var(--fg);
+  border-radius:8px;padding:6px 12px;margin-right:10px;font-weight:600;cursor:pointer}
+label.field{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+.msg{font-size:12.5px;color:var(--muted)}
+.msg:empty{display:none}
+.msg.ok{color:var(--ok);font-weight:650}
+.msg.err{color:var(--bad);font-weight:650}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--bg);
+  border-radius:999px;padding:3px 11px;font-size:12px;font-weight:600;color:var(--muted);
+  font-variant-numeric:tabular-nums;max-width:100%}
+.chip::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
+.chip.ok{color:var(--ok)}.chip.ok::before{background:var(--ok)}
+.chip.warn{color:var(--warn)}.chip.warn::before{background:var(--warn)}
+.chip.bad{color:var(--bad)}.chip.bad::before{background:var(--bad)}
+.badge{display:inline-flex;align-items:center;border-radius:999px;padding:1px 9px;font-size:11px;font-weight:700;border:1px solid transparent}
+.badge.ok{background:var(--ok-bg);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
+/* stage + bezel (shared with viewer page) */
+#stage-card{overflow:hidden}
+#stage-card:fullscreen{display:flex;flex-direction:column;background:var(--bg);border:0;border-radius:0;overflow:auto}
+@media (min-width:941px){#stage-card{position:sticky;top:70px}}
+.bezel{background:var(--bezel);border-radius:18px;padding:12px 14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.09),var(--shadow)}
+.bezel-top{display:flex;justify-content:space-between;align-items:center;color:#8f8f88;
+  font-size:10px;font-weight:700;letter-spacing:.22em;text-transform:uppercase;padding:0 4px 9px}
+.led{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399}
+body.stale .led{background:#f87171;box-shadow:0 0 8px #f87171}
+.stage-sizer{margin:0 auto;transition:width .18s ease}
+#stage-card[data-zoom="fit"] .stage-sizer{width:min(100%,1008px)}
+#stage-card[data-zoom="100"] .stage-sizer{width:508px}
+#stage-card[data-zoom="150"] .stage-sizer{width:748px}
+#stage-card:fullscreen[data-zoom="fit"] .stage-sizer{width:min(1208px,94vw,calc((100vh - 170px)*1.5))}
+#stage-card:fullscreen[data-zoom="100"] .stage-sizer{width:min(508px,94vw)}
+#stage-card:fullscreen[data-zoom="150"] .stage-sizer{width:min(1812px,141vw,calc((100vh - 170px)*2.25))}
+.screen-wrap{position:relative;width:100%;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:3/2}
+#stage-card:fullscreen .bezel{margin:auto;width:100%}
+.stage-scroll{overflow-x:auto;padding-bottom:14px}
+#screen{position:absolute;inset:0;display:block;width:100%;height:100%;background:#000;image-rendering:pixelated;touch-action:none;cursor:pointer;user-select:none;-webkit-user-drag:none}
+#screen:active{cursor:grabbing}
+body.stale #screen{opacity:.35;filter:grayscale(.65)}
+#touch-dot{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;
+  border:2px solid #fff;background:color-mix(in srgb,var(--accent) 65%,transparent);
+  opacity:0;transform:scale(.55);pointer-events:none;transition:opacity .12s,transform .12s}
+#touch-dot.show{opacity:1;transform:scale(1)}
+#touch-dot::after{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid #fff;opacity:0}
+#touch-dot.show::after{animation:ripple .45s ease-out}
+@keyframes ripple{from{transform:scale(.6);opacity:.9}to{transform:scale(2.1);opacity:0}}
+#boot{position:absolute;inset:0;background:#050505;color:#cfcfc8;display:grid;place-items:center;text-align:center}
+#boot.done{display:none}
+#boot .spinner{width:26px;height:26px;margin:0 auto 10px;border-radius:50%;border:3px solid #333;border-top-color:var(--accent);animation:spin .9s linear infinite}
+#boot p{margin:0;font-size:13px}
+#boot small{color:#8f8f88}
+@keyframes spin{to{transform:rotate(360deg)}}
+#stalechip{position:absolute;top:10px;left:50%;transform:translateX(-50%);white-space:nowrap;
+  background:var(--bad-bg);color:var(--bad);border:1px solid var(--bad);border-radius:999px;padding:4px 12px;font-size:12px;font-weight:700}
+#stalechip[hidden]{display:none}
+.caption{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;padding-top:10px;font-size:12px;color:var(--muted)}
+.caption .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:5px 13px;font-size:12px;font-weight:650;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--accent);color:#fff}
+.btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+/* tables, logs, forms */
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:middle}
+th{color:var(--muted);font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+tbody tr:hover{background:color-mix(in srgb,var(--accent) 6%,transparent)}
+tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+td .sub2{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
+pre.log{margin:10px 0 0;background:var(--code-bg);color:var(--code-fg);border-radius:10px;padding:10px 12px;
+  font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;
+  max-height:320px;min-height:110px;overflow:auto}
+details.card{padding:0;overflow:hidden}
+details.card>summary{display:flex;align-items:center;gap:8px;padding:13px 14px;cursor:pointer;
+  font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;color:var(--muted);list-style:none}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary .chev{transition:transform .15s;margin-left:auto}
+details[open]>summary .chev{transform:rotate(90deg)}
+.log-body{padding:0 14px 14px}
+.log-body pre.log{margin-top:0}
+.log-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rowline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#snaps p{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0;padding:9px 0;border-top:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}
+#snaps p:first-child{border-top:0}
+footer{display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:space-between;max-width:1280px;margin:0 auto;padding:0 18px 18px;font-size:12px;color:var(--muted)}
+kbd{background:var(--panel);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 5px;font:11px ui-monospace,monospace;color:var(--fg)}
+@media (prefers-reduced-motion: reduce){
+  .pill.ok .dot,#boot .spinner,#touch-dot.show::after{animation:none}
+  .stage-sizer,#touch-dot,details.card>summary .chev{transition:none}
+}
 </style>
-<h1>Virtual NSPanel Lab</h1>
-<section><h2>Panel <span id="st"></span></h2>
- <p>Device: <select id="devsel" onchange="DEV=this.value;refresh()"></select>
-  <button onclick="devAct('create')">New panel</button>
-  <button onclick="devAct('duplicate')">Duplicate selected</button>
-  <button onclick="devAct('delete')">Delete selected</button> <span id="devmsg"></span></p>
- <div id="chips"></div>
- <p>Power:
-  <button onclick="power('start')">Start</button>
-  <button onclick="power('stop')">Stop</button>
-  <button onclick="power('reboot')">Reboot ESP32</button>
-  <button onclick="power('reset')">Reset panel</button></p>
- <p><img id="screen" alt="480x320 display" title="click = touch">
- <span id="pg"></span></p></section>
-<section><h2>Firmware</h2><div id="fw"></div>
- <form id="up" enctype="multipart/form-data">
-  <input type="file" name="file" required>
-  <label>flash offset <select name="offset">
-   <option value="0">0x0 (full flash / factory)</option>
-   <option value="4096">0x1000</option>
-   <option value="65536">0x10000 (app bin)</option></select></label>
-  <button>Upload</button> <span id="upmsg"></span></form>
- <p>Selecting applies on the next ESP32 (re)start -- use Reboot ESP32.</p></section>
-<section><h2>Diagnostics &amp; scenarios (Stage 8)</h2>
- <p><button onclick="showDiag()">Refresh diagnostics</button>
-  <select id="scen"></select><button onclick="runScen()">Run scenario</button>
-  <span id="scenmsg"></span></p>
- <pre id="diag">(not loaded)</pre><pre id="scenout"></pre></section>
-<section><h2>Firmware snapshots</h2>
- <p><input id="snaplabel" placeholder="label (optional)">
-  <button onclick="takeSnap()">Take snapshot</button> <span id="snapmsg"></span></p>
- <div id="snaps"></div></section>
-<section><h2>ESP32 serial console</h2><pre id="serial"></pre></section>
-<section><h2>UART traffic (display commands)</h2><pre id="uart"></pre></section>
-<section><h2>MQTT traffic</h2><pre id="mqtt"></pre></section>
-<section><h2>Hardware events</h2><pre id="hw"></pre></section>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><rect x="5" y="7" width="14" height="8" rx="1"/><path d="M9 21h6M12 17.5V21"/></svg></span>
+    <div><h1>Virtual NSPanel Lab</h1><div class="sub" id="st">manage panels, firmware, touchscreen, logs</div></div>
+  </div>
+  <span class="spacer"></span>
+  <span class="pill" id="stpill"><span class="dot"></span><span id="stpill-text">loading…</span></span>
+  <button class="icon-btn" id="btn-theme" type="button" title="Toggle theme (t)" aria-label="Toggle theme">
+    <svg class="ic" id="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+    <svg class="ic" id="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" hidden><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+  </button>
+  <a class="icon-btn" id="viewer-link" href="#" target="_blank" rel="noopener" title="Open the direct display viewer (:8080)" aria-label="Open the direct display viewer">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+  </a>
+</header>
+<main>
+  <div class="panel-grid">
+    <section class="card" id="stage-card" data-zoom="fit" aria-label="Panel display">
+      <h2>Panel</h2>
+      <div class="stage-scroll">
+       <div class="stage-sizer">
+        <div class="bezel">
+          <div class="bezel-top"><span>Virtual NSPanel</span><span class="led" aria-hidden="true"></span></div>
+          <div class="screen-wrap" id="screen-wrap">
+            <img id="screen" alt="Virtual NSPanel display" title="click / drag = touch">
+            <div id="touch-dot" aria-hidden="true"></div>
+            <div id="boot"><div><div class="spinner"></div><p>Waiting for display…</p><small>first frame takes a moment after boot</small></div></div>
+            <div id="stalechip" hidden>Dashboard unreachable — retrying…</div>
+          </div>
+        </div>
+       </div>
+      </div>
+      <div class="caption">
+        <span id="pg">display page: –</span>
+        <span class="mono" id="touch-coords">click / drag = touch</span>
+      </div>
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="Display zoom">
+          <button type="button" data-zoom-val="fit" aria-pressed="true">Fit</button>
+          <button type="button" data-zoom-val="100" aria-pressed="false">100%</button>
+          <button type="button" data-zoom-val="150" aria-pressed="false">150%</button>
+        </div>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="btn-pause-live" aria-pressed="false" title="Pause live updates (p)"><span id="pause-label">Pause live</span></button>
+        <a class="btn" id="frame-dl" href="/display/frame.png" download="nspanel-frame.png" title="Download current frame as PNG">Frame</a>
+        <button class="icon-btn" id="btn-fs" type="button" title="Fullscreen (f)" aria-label="Fullscreen">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+        </button>
+      </div>
+    </section>
+    <div class="stack">
+      <section class="card" aria-label="Device">
+        <h2>Device</h2>
+        <label class="field" style="display:flex">Panel
+          <select id="devsel" onchange="DEV=this.value;refresh()" style="flex:1"></select>
+        </label>
+        <div class="rowline" style="margin-top:10px">
+          <button class="btn" type="button" onclick="devAct('create')">New panel</button>
+          <button class="btn" type="button" onclick="devAct('duplicate')">Duplicate selected</button>
+          <button class="btn danger" type="button" onclick="devAct('delete')">Delete selected</button>
+          <span class="msg" id="devmsg" role="status"></span>
+        </div>
+      </section>
+      <section class="card" aria-label="Power and status">
+        <h2>Power &amp; status</h2>
+        <div class="chips" id="chips"></div>
+        <div class="power-grid">
+          <button class="btn primary" type="button" onclick="power('start')">Start</button>
+          <button class="btn" type="button" onclick="power('stop')">Stop</button>
+          <button class="btn" type="button" onclick="power('reboot')">Reboot ESP32</button>
+          <button class="btn danger" type="button" onclick="power('reset')">Reset panel</button>
+        </div>
+        <p class="small" style="margin:10px 0 0">Reset restarts both ESP32 and display; Reboot ESP32 restarts only the firmware.</p>
+      </section>
+    </div>
+  </div>
+
+  <section class="card" aria-label="Firmware">
+    <h2>Firmware</h2>
+    <div id="fw"></div>
+    <form id="up" enctype="multipart/form-data" class="rowline" style="margin-top:12px">
+      <input type="file" name="file" required aria-label="Firmware file">
+      <label class="field">flash offset
+        <select name="offset" aria-label="Flash offset">
+          <option value="0">0x0 (full flash / factory)</option>
+          <option value="4096">0x1000</option>
+          <option value="65536">0x10000 (app bin)</option>
+        </select>
+      </label>
+      <button class="btn primary" type="submit">Upload</button>
+      <span class="msg" id="upmsg" role="status"></span>
+    </form>
+    <p class="small">Selecting applies on the next ESP32 (re)start — use <strong>Reboot ESP32</strong> above.</p>
+  </section>
+
+  <div class="two-grid">
+    <section class="card" aria-label="Diagnostics and scenarios">
+      <h2>Diagnostics &amp; scenarios (Stage 8)</h2>
+      <div class="rowline">
+        <button class="btn" id="btn-diag" type="button" onclick="showDiag()">Refresh diagnostics</button>
+        <select id="scen" aria-label="Scenario"></select>
+        <button class="btn" type="button" onclick="runScen()">Run scenario</button>
+        <span class="msg" id="scenmsg" role="status"></span>
+      </div>
+      <pre class="log" id="diag">(not loaded)</pre>
+      <pre class="log" id="scenout"></pre>
+    </section>
+    <section class="card" aria-label="Firmware snapshots">
+      <h2>Firmware snapshots</h2>
+      <div class="rowline">
+        <input type="text" id="snaplabel" placeholder="label (optional)" aria-label="Snapshot label">
+        <button class="btn" type="button" onclick="takeSnap()">Take snapshot</button>
+        <span class="msg" id="snapmsg" role="status"></span>
+      </div>
+      <div id="snaps" style="margin-top:6px"></div>
+    </section>
+  </div>
+
+  <section class="card" aria-label="ESP32 serial console">
+    <div class="log-head"><h3>ESP32 serial console</h3>
+      <button class="btn mini" type="button" data-copy="serial" title="Copy serial log">Copy</button></div>
+    <pre class="log" id="serial"></pre>
+  </section>
+
+  <details class="card">
+    <summary>UART traffic (display commands)
+      <button class="btn mini" type="button" data-copy="uart" title="Copy UART traffic">Copy</button>
+      <svg class="ic chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+    </summary>
+    <div class="log-body"><pre class="log" id="uart"></pre></div>
+  </details>
+
+  <details class="card">
+    <summary>MQTT traffic
+      <button class="btn mini" type="button" data-copy="mqtt" title="Copy MQTT traffic">Copy</button>
+      <svg class="ic chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+    </summary>
+    <div class="log-body"><pre class="log" id="mqtt"></pre></div>
+  </details>
+
+  <details class="card">
+    <summary>Hardware events
+      <button class="btn mini" type="button" data-copy="hw" title="Copy hardware events">Copy</button>
+      <svg class="ic chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+    </summary>
+    <div class="log-body"><pre class="log" id="hw"></pre></div>
+  </details>
+</main>
+<footer>
+  <span><kbd>f</kbd> fullscreen · <kbd>t</kbd> theme · <kbd>p</kbd> pause live updates</span>
+  <span>Virtual NSPanel Lab · click the screen to touch the panel</span>
+</footer>
 <script>
 const $=id=>document.getElementById(id), J=(u,o)=>fetch(u,o).then(r=>r.json());
-let DEV='';
+let DEV='', LIVE=true;
 const dq=()=>DEV?'device='+encodeURIComponent(DEV):'';
 const devBody=o=>DEV?{...o,device:DEV}:o;
-async function power(a){await J('/api/power',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({action:a}))});refresh();}
+function setMsg(id,text,ok){
+  const el=$(id);el.textContent=text;
+  el.className='msg '+(ok===undefined?'':ok?'ok':'err');
+}
+async function copyText(text,btn){
+  try{await navigator.clipboard.writeText(text)}
+  catch(e){
+    const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);
+    ta.select();try{document.execCommand('copy')}catch(_){}ta.remove();
+  }
+  if(btn){const old=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=old},1200)}
+}
+document.querySelectorAll('[data-copy]').forEach(b=>{b.onclick=e=>{
+  e.stopPropagation();copyText($(b.dataset.copy).textContent,b);
+}});
+
+/* theme */
+const root=document.documentElement,mq=window.matchMedia("(prefers-color-scheme: dark)");
+const icoSun=$('ico-sun'),icoMoon=$('ico-moon');
+function storedTheme(){try{return localStorage.getItem("vns-theme")}catch(e){return null}}
+function effTheme(){return storedTheme()||(mq.matches?"dark":"light")}
+function paintTheme(){const d=effTheme()==="dark";icoSun.toggleAttribute("hidden",!d);icoMoon.toggleAttribute("hidden",d)}
+function toggleTheme(){
+  const n=effTheme()==="dark"?"light":"dark";
+  try{localStorage.setItem("vns-theme",n)}catch(e){}
+  root.dataset.theme=n;paintTheme();
+}
+$('btn-theme').onclick=toggleTheme;
+if(mq.addEventListener)mq.addEventListener("change",paintTheme);
+if(storedTheme())root.dataset.theme=storedTheme();
+paintTheme();
+
+/* stage: zoom / fullscreen / pause */
+const stage=$('stage-card'),screenWrap=$('screen-wrap');
+function toggleFs(){
+  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+  else if(stage.requestFullscreen)stage.requestFullscreen().catch(()=>{});
+}
+$('btn-fs').onclick=toggleFs;
+document.querySelectorAll('[data-zoom-val]').forEach(b=>{b.onclick=()=>{
+  stage.dataset.zoom=b.dataset.zoomVal;
+  document.querySelectorAll('[data-zoom-val]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+}});
+function toggleLive(){
+  LIVE=!LIVE;
+  $('btn-pause-live').setAttribute('aria-pressed',String(!LIVE));
+  $('pause-label').textContent=LIVE?'Pause live':'Resume live';
+}
+$('btn-pause-live').onclick=toggleLive;
+
+async function power(a){
+  const r=await J('/api/power',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({action:a}))}).catch(()=>null);
+  if(r&&r.error)setMsg('devmsg','error '+r.error,false);
+  refresh();
+}
 async function devAct(act){
- let r;
- if(act==='create') r=await fetch('/api/devices',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
- else if(act==='duplicate') r=await fetch('/api/devices/'+encodeURIComponent(DEV)+'/duplicate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
- else r=await fetch('/api/devices/'+encodeURIComponent(DEV),{method:'DELETE'});
- const b=await r.json().catch(()=>({}));
- $('devmsg').textContent=r.status<300?(act==='delete'?'deleted '+DEV:'created '+(b.id||'')):'error '+(b.error||r.status);
- if(r.status<300&&act!=='delete'){DEV=b.id||DEV;}
- if(act==='delete'){DEV='';}
- refresh();
+  if(act==='delete'&&DEV&&!confirm('Delete panel '+DEV+'? This removes its containers.'))return;
+  let r;
+  if(act==='create') r=await fetch('/api/devices',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  else if(act==='duplicate') r=await fetch('/api/devices/'+encodeURIComponent(DEV)+'/duplicate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  else r=await fetch('/api/devices/'+encodeURIComponent(DEV),{method:'DELETE'});
+  const b=await r.json().catch(()=>({}));
+  setMsg('devmsg',r.status<300?(act==='delete'?'deleted '+DEV:'created '+(b.id||'')):'error '+(b.error||r.status),r.status<300);
+  if(r.status<300&&act!=='delete'){DEV=b.id||'';}
+  if(act==='delete'){DEV='';}
+  refresh();
 }
 $('up').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/firmware',{method:'POST',body:new FormData(e.target)});
-  $('upmsg').textContent=r.status<300?'uploaded':'error '+(await r.json()).error;refresh();};
+  setMsg('upmsg',r.status<300?'uploaded':'error '+(await r.json().catch(()=>({}))).error,r.status<300);refresh();};
 async function select(body){await J('/api/firmware/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody(body))});refresh();}
 async function showDiag(){
- const d=await J('/api/diagnostics'+(dq()?'?'+dq():'')).catch(()=>null);
- $('diag').textContent=d?JSON.stringify(d,null,1):'diagnostics unavailable';
- $('snaps').innerHTML=(d&&d.snapshots||[]).map(s=>`<p>${s.id} (${s.device_id}, consistent=${s.consistent})
-  <button onclick="restoreSnap('${s.id}')">restore</button></p>`).join('')||'<p>no snapshots</p>';
- const sc=await J('/api/scenarios').catch(()=>null);
- if(sc)$('scen').innerHTML=Object.keys(sc.scenarios).map(n=>`<option>${n}</option>`).join('');
+  const d=await J('/api/diagnostics'+(dq()?'?'+dq():'')).catch(()=>null);
+  $('diag').textContent=d?JSON.stringify(d,null,1):'diagnostics unavailable';
+  $('snaps').innerHTML=(d&&d.snapshots||[]).map(s=>`<p><span>${s.id} (${s.device_id}, consistent=${s.consistent})</span>
+   <button class="btn mini" onclick="restoreSnap('${s.id}')">restore</button></p>`).join('')||'<p class="small">no snapshots</p>';
+  const sc=await J('/api/scenarios').catch(()=>null);
+  if(sc)$('scen').innerHTML=Object.keys(sc.scenarios).map(n=>`<option>${n}</option>`).join('');
 }
 async function runScen(){
- $('scenmsg').textContent='running...';
- const r=await J('/api/scenarios/run',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify(devBody({name:$('scen').value}))}).catch(()=>null);
- $('scenout').textContent=r?JSON.stringify(r,null,1):'scenario run failed';
- $('scenmsg').textContent=r?(r.passed?'passed':'FAILED'):'';
+  setMsg('scenmsg','running…');
+  const r=await J('/api/scenarios/run',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(devBody({name:$('scen').value}))}).catch(()=>null);
+  $('scenout').textContent=r?JSON.stringify(r,null,1):'scenario run failed';
+  setMsg('scenmsg',r?(r.passed?'passed':'FAILED'):'failed',r?r.passed:false);
 }
 async function takeSnap(){
- const r=await fetch('/api/snapshots',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify(devBody({label:$('snaplabel').value}))});
- const b=await r.json().catch(()=>({}));
- $('snapmsg').textContent=r.status<300?'snapshot '+b.id:'error '+(b.error||r.status);showDiag();
+  const r=await fetch('/api/snapshots',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(devBody({label:$('snaplabel').value}))});
+  const b=await r.json().catch(()=>({}));
+  setMsg('snapmsg',r.status<300?'snapshot '+b.id:'error '+(b.error||r.status),r.status<300);showDiag();
 }
 async function restoreSnap(id){
- const r=await fetch('/api/snapshots/restore',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({id:id})});
- const b=await r.json().catch(()=>({}));
- $('snapmsg').textContent=r.status<300?'restored '+id+' (reboot to apply)':'error '+(b.error||r.status);showDiag();refresh();
+  const r=await fetch('/api/snapshots/restore',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:id})});
+  const b=await r.json().catch(()=>({}));
+  setMsg('snapmsg',r.status<300?'restored '+id+' (reboot to apply)':'error '+(b.error||r.status),r.status<300);showDiag();refresh();
 }
 function selectBuiltin(n){select({kind:'builtin',name:n});}
 function selectUpload(s){select({kind:'upload',sha256:s});}
-async function refresh(){
- const s=await J('/api/status'+(dq()?'?'+dq():'' )).catch(()=>null); if(!s)return;
- $('st').textContent=s.device;
- const sel=$('devsel'), cur=sel.value||DEV;
- sel.innerHTML=(s.devices||[]).map(d=>`<option value="${d.id}">${d.name}${d.legacy?' (primary)':''}</option>`).join('');
- sel.value=cur||s.device_id; DEV=sel.value;
- $('chips').innerHTML=['esp32: '+(s.containers['esp32-emulator']||{}).state,
-   'nextion: '+(s.containers['nextion-emulator']||{}).state,
-   'mqtt: '+(s.mqtt.connected?'connected':'down')+' avail='+s.mqtt.availability,
-   'page: '+s.mqtt.current_page,'relays: '+JSON.stringify(s.mqtt.relays)]
-   .map(x=>`<span class="chip">${x}</span>`).join(' ');
- $('pg').textContent='display page: '+s.display.page;
- $('screen').src='/display/frame.png?'+(dq()?dq()+'&':'')+'t='+Date.now();
- $('uart').textContent=(s.display.uart_recent||[]).join('\n');
- $('mqtt').textContent=s.mqtt.recent.map(m=>m.time+' '+m.topic+' '+m.payload).join('\n');
- $('hw').textContent=s.hardware_events.map(h=>h.time+' '+h.event).join('\n');
- const f=s.firmware,sel=f.selected||{};
- const row=(n,d,btn,on)=>`<tr><td>${n}</td><td>${d}</td><td>${on?'selected':''}</td>
-   <td><button onclick="${btn}">select</button></td></tr>`;
- $('fw').innerHTML='<table><tr><th>firmware</th><th>detail</th><th></th><th></th></tr>'+
-  f.builtins.map(b=>row(b.name,b.description,`selectBuiltin('${b.name}')`,sel.kind==='builtin'&&sel.esp32_firmware===b.name)).join('')+
-  f.uploads.map(u=>row(u.name+' '+u.file,u.size+' B sha256 '+u.sha256.slice(0,12)+' @'+u.flash_address,
-    `selectUpload('${u.sha256}')`,sel.kind==='upload'&&sel.file===u.file)).join('')+'</table>';
+function chipCls(v){
+  v=String(v||'').toLowerCase();
+  if(['running','connected','online','on'].includes(v))return 'ok';
+  if(['exited','dead','down','unavailable','error','off'].includes(v))return 'bad';
+  if(['paused','restarting','created'].includes(v))return 'warn';
+  return '';
 }
-const img=$('screen');let down=false;
+async function refresh(){
+  const s=await J('/api/status'+(dq()?'?'+dq():'' )).catch(()=>null);
+  if(!s){
+    document.body.classList.add('stale');$('stalechip').hidden=false;
+    const p=$('stpill');p.className='pill bad';$('stpill-text').textContent='Unreachable';
+    return;
+  }
+  document.body.classList.remove('stale');$('stalechip').hidden=true;
+  $('st').textContent=s.device;
+  const pill=$('stpill');
+  pill.className='pill '+(s.running?'ok':'warn');
+  $('stpill-text').textContent=s.running?'Running':'Stopped';
+  const sel=$('devsel'), cur=sel.value||DEV;
+  sel.innerHTML=(s.devices||[]).map(d=>`<option value="${d.id}">${d.name}${d.legacy?' (primary)':''}</option>`).join('');
+  sel.value=cur||s.device_id; DEV=sel.value;
+  const dev=(s.devices||[]).find(d=>d.id===DEV)||{};
+  const vport=(dev.ports&&dev.ports.viewer)||8080;
+  $('viewer-link').href=location.protocol+'//'+location.hostname+':'+vport+'/';
+  const c180=(s.containers||{})['esp32-emulator']||{}, cnx=(s.containers||{})['nextion-emulator']||{};
+  $('chips').innerHTML=[
+    ['esp32: '+(c180.state||'unknown'),chipCls(c180.state)],
+    ['nextion: '+(cnx.state||'unknown'),chipCls(cnx.state)],
+    ['mqtt: '+(s.mqtt.connected?'connected':'down')+' avail='+s.mqtt.availability,chipCls(s.mqtt.connected?'connected':'down')],
+    ['page: '+s.mqtt.current_page,''],
+    ['relays: '+Object.entries(s.mqtt.relays||{}).map(([k,v])=>k.replace('relay_','R')+' '+v).join(' · '),'']
+    ].map(([x,c])=>`<span class="chip ${c}">${x}</span>`).join(' ');
+  $('pg').textContent='display page: '+s.display.page;
+  $('screen').alt='Virtual NSPanel display, page '+s.display.page;
+  $('screen').src='/display/frame.png?'+(dq()?dq()+'&':'')+'t='+Date.now();
+  $('frame-dl').href='/display/frame.png?'+(dq()?dq()+'&':'')+'t='+Date.now();
+  $('uart').textContent=(s.display.uart_recent||[]).join('\n');
+  $('mqtt').textContent=s.mqtt.recent.map(m=>m.time+' '+m.topic+' '+m.payload).join('\n');
+  $('hw').textContent=s.hardware_events.map(h=>h.time+' '+h.event).join('\n');
+  const f=s.firmware,sel2=f.selected||{};
+  const row=(n,d,btn,on)=>`<tr class="${on?'sel':''}"><td>${n}</td><td>${d}</td><td>${on?'<span class="badge ok">selected</span>':''}</td>
+    <td><button class="btn mini" onclick="${btn}">select</button></td></tr>`;
+  $('fw').innerHTML='<table><thead><tr><th>firmware</th><th>detail</th><th>status</th><th></th></tr></thead><tbody>'+
+   f.builtins.map(b=>row(b.name,b.description,`selectBuiltin('${b.name}')`,sel2.kind==='builtin'&&(sel2.esp32_firmware||sel2.name)===b.name)).join('')+
+   f.uploads.map(u=>row(u.name+' '+u.file,u.size+' B sha256 '+u.sha256.slice(0,12)+' @'+u.flash_address,
+     `selectUpload('${u.sha256}')`,sel2.kind==='upload'&&sel2.file===u.file)).join('')+'</tbody></table>';
+}
+const img=$('screen');let down=false,dotTimer=null;
+img.addEventListener('load',()=>{
+  $('boot').classList.add('done');
+  if(img.naturalWidth&&img.naturalHeight)screenWrap.style.aspectRatio=img.naturalWidth+'/'+img.naturalHeight;
+});
 function pos(e){const r=img.getBoundingClientRect();return{x:Math.round((e.clientX-r.left)*480/r.width),y:Math.round((e.clientY-r.top)*320/r.height)};}
-async function touch(kind,e){const p=pos(e);await fetch('/display/touch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({kind,...p}))}).catch(()=>{});refresh();}
+function showDot(e){
+  const r=screenWrap.getBoundingClientRect();
+  const dot=$('touch-dot');
+  dot.style.left=((e.clientX-r.left)/r.width*100)+'%';
+  dot.style.top=((e.clientY-r.top)/r.height*100)+'%';
+  dot.classList.add('show');
+  clearTimeout(dotTimer);dotTimer=setTimeout(()=>dot.classList.remove('show'),350);
+}
+async function touch(kind,e){
+  const p=pos(e);showDot(e);
+  $('touch-coords').textContent='touch x='+p.x+' y='+p.y;
+  await fetch('/display/touch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({kind,...p}))}).catch(()=>{});
+  refresh();
+}
 img.onpointerdown=e=>{down=true;touch('down',e)};img.onpointermove=e=>{if(down)touch('move',e)};
 img.onpointerup=e=>{down=false;touch('up',e)};
-setInterval(async()=>{ $('serial').textContent=await (await fetch('/api/serial?service=esp32-emulator'+(dq()?'&'+dq():'') )).text().catch(()=>''); },4000);
-refresh();setInterval(refresh,2000);
+setInterval(async()=>{ if(!LIVE)return; $('serial').textContent=await (await fetch('/api/serial?service=esp32-emulator'+(dq()?'&'+dq():'') )).text().catch(()=>''); },4000);
+refresh();setInterval(()=>{if(LIVE)refresh()},2000);
+document.addEventListener('keydown',e=>{
+  const tag=(e.target.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='select'||tag==='textarea'||e.metaKey||e.ctrlKey||e.altKey)return;
+  const k=e.key.toLowerCase();
+  if(k==='f')toggleFs();
+  else if(k==='t')toggleTheme();
+  else if(k==='p')toggleLive();
+});
 </script>
+</body></html>
 """
 
 
@@ -1859,9 +2252,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
 
-PAGE_LOGIN = """<!doctype html><title>Virtual NSPanel Lab login</title>
+PAGE_LOGIN = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual NSPanel Lab login</title><style>
+:root{--bg:#f4f4f1;--fg:#1d1d1b;--muted:#5c5c56;--panel:#fff;--line:#dbdad3;--accent:#0b6bcb}
+@media (prefers-color-scheme: dark){:root{--bg:#141413;--fg:#ececea;--muted:#a8a8a0;--panel:#20201e;--line:#373731;--accent:#6aa9f0}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:18px;
+background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(360px,100%);
+box-shadow:0 10px 30px rgba(25,25,18,.18)}
+h1{font-size:17px;margin:0 0 4px}p{color:var(--muted);font-size:12.5px;margin:0 0 16px}
+label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:12px}
+input{width:100%;margin-top:5px;background:var(--panel);border:1px solid var(--line);border-radius:9px;
+padding:9px 11px;color:var(--fg);font:inherit}
+input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{width:100%;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:9px;
+padding:9px 14px;font-weight:650;cursor:pointer}
+</style></head><body>
+<main class="card"><h1>Virtual NSPanel Lab</h1>
+<p>Enter the dashboard token to continue. It comes from the <code>DASHBOARD_TOKEN</code> environment variable.</p>
 <form method="post" action="/login"><label>Dashboard token
-<input type="password" name="token"></label><button>Log in</button></form>
+<input type="password" name="token" autocomplete="current-password" required autofocus></label>
+<button type="submit">Log in</button></form></main>
+</body></html>
 """
 
 
