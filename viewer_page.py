@@ -356,16 +356,22 @@ $("btn-copy").onclick=async()=>{
 };
 $("pill-err").addEventListener("click",()=>{diag.open=true});
 
-/* touch: pointer -> /touch (upstream mapping), plus visible dot feedback */
-let down=false,lastMove=0,size=null,dotTimer=null;
+/* touch: pointer -> /touch (upstream mapping), plus visible dot feedback.
+   Posts are serialized on touchChain: un-awaited parallel fetches race on
+   separate connections, so a quick tap's "up" can be handled before its
+   "down" (touch_up with nothing held is a no-op and the late "down" then
+   sticks) -- the click appears to need a longer hold to register. Chaining
+   each POST after the previous one keeps down/move/up in order. */
+let down=false,lastMove=0,size=null,dotTimer=null,touchChain=Promise.resolve();
 function post(kind,e){
-  if(!size)return Promise.resolve();
+  if(!size)return touchChain;
   const r=frame.getBoundingClientRect();
   const x=Math.floor((e.clientX-r.left)*size[0]/r.width);
   const y=Math.floor((e.clientY-r.top)*size[1]/r.height);
   coords.textContent="touch x="+x+" y="+y;
-  return fetch("/touch",{method:"POST",headers:{"Content-Type":"application/json"},
-                         body:JSON.stringify({kind,x,y})}).catch(()=>{});
+  touchChain=touchChain.then(()=>fetch("/touch",{method:"POST",headers:{"Content-Type":"application/json"},
+                         body:JSON.stringify({kind,x,y})})).catch(()=>{});
+  return touchChain;
 }
 function showDot(e){
   const r=screenWrap.getBoundingClientRect();
@@ -373,7 +379,7 @@ function showDot(e){
   dot.style.top=((e.clientY-r.top)/r.height*100)+"%";
   dot.classList.add("show");
 }
-frame.addEventListener("pointerdown",e=>{down=true;frame.setPointerCapture(e.pointerId);showDot(e);post("down",e);e.preventDefault()});
+frame.addEventListener("pointerdown",e=>{down=true;try{frame.setPointerCapture(e.pointerId)}catch(err){/* synthetic/inactive pointer: still post the touch */}showDot(e);post("down",e);e.preventDefault()});
 frame.addEventListener("pointermove",e=>{
   if(!down)return;showDot(e);
   const now=performance.now();if(now-lastMove<30)return;lastMove=now;post("move",e);
@@ -385,6 +391,7 @@ function lift(e){
 }
 frame.addEventListener("pointerup",lift);
 frame.addEventListener("pointercancel",lift);
+frame.addEventListener("lostpointercapture",lift);
 
 /* state poll (upstream logic) + status pills/cards */
 let shown=-1,swapped=-1,lastOk=0,lastOkStr="";

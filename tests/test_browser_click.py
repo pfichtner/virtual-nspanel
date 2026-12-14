@@ -101,6 +101,20 @@ def test_structure():
           and '[data-zoom="100"] .stage-sizer' in vp)
     check("stand-in page escapes interpolated values",
           "html.escape" in run_emu)
+    # Quick-tap ordering: parallel un-awaited touch POSTs can deliver "up"
+    # before "down" (the press sticks, the click is lost), so both pages
+    # serialize down/move/up on a promise chain, and capture is guarded so
+    # a setPointerCapture throw cannot skip the "down" post.
+    check("viewer page: touch POSTs serialized (up cannot overtake down)",
+          "touchChain=touchChain.then" in vp and "let down=false,lastMove=0,size=null,dotTimer=null,touchChain=Promise.resolve()" in vp)
+    check("viewer page: pointer capture guarded + lost-capture lift",
+          "try{frame.setPointerCapture(e.pointerId)}catch(err)" in vp
+          and '"lostpointercapture",lift' in vp)
+    dash = open(os.path.join(ROOT, "services", "web-dashboard", "dashboard.py")).read()
+    check("dashboard: touch POSTs serialized + capture/lift parity with viewer",
+          "touchChain=touchChain.then" in dash
+          and "try{img.setPointerCapture(e.pointerId)}catch(err)" in dash
+          and "img.addEventListener('lostpointercapture',lift)" in dash)
 
 
 # --- in-process (needs nextion-tools + the real HMI) ---------------------------

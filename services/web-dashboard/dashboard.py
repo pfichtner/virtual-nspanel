@@ -2040,14 +2040,23 @@ function showDot(e){
   dot.classList.add('show');
   clearTimeout(dotTimer);dotTimer=setTimeout(()=>dot.classList.remove('show'),350);
 }
-async function touch(kind,e){
+/* Serialize touch POSTs on touchChain (see viewer_page.py): parallel
+   un-awaited fetches can deliver "up" before "down" on a quick tap, losing
+   the click and leaving a stuck press -- order is kept by chaining. */
+let touchChain=Promise.resolve(),lastMove=0;
+function touch(kind,e){
   const p=pos(e);showDot(e);
   $('touch-coords').textContent='touch x='+p.x+' y='+p.y;
-  await fetch('/display/touch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({kind,...p}))}).catch(()=>{});
-  refresh();
+  touchChain=touchChain.then(async()=>{
+    await fetch('/display/touch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(devBody({kind,...p}))}).catch(()=>{});
+    refresh();
+  }).catch(()=>{});
+  return touchChain;
 }
-img.onpointerdown=e=>{down=true;touch('down',e)};img.onpointermove=e=>{if(down)touch('move',e)};
-img.onpointerup=e=>{down=false;touch('up',e)};
+img.onpointerdown=e=>{down=true;try{img.setPointerCapture(e.pointerId)}catch(err){}touch('down',e);e.preventDefault()};
+img.onpointermove=e=>{if(!down)return;const now=performance.now();if(now-lastMove<30)return;lastMove=now;touch('move',e)};
+function lift(e){if(!down)return;down=false;touch('up',e)}
+img.onpointerup=lift;img.onpointercancel=lift;img.addEventListener('lostpointercapture',lift);
 setInterval(async()=>{ if(!LIVE)return; $('serial').textContent=await (await fetch('/api/serial?service=esp32-emulator'+(dq()?'&'+dq():'') )).text().catch(()=>''); },4000);
 refresh();setInterval(()=>{if(LIVE)refresh()},2000);
 document.addEventListener('keydown',e=>{
