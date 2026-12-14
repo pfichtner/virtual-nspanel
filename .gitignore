@@ -29,3 +29,6 @@ services/homeassistant/config/home-assistant_v2.db*
 # Stock HA-core script blueprints HA auto-creates on startup (the only
 # vendored blueprint is blueprints/automation/edwardtfn/).
 services/homeassistant/config/blueprints/script/
+
+# LUI standalone manager config carries the HA token (see .example).
+services/lui-manager/panels.yaml

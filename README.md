@@ -35,6 +35,7 @@ An ESP32 (QEMU) + Nextion display emulator + MQTT/Home Assistant lab in Docker �
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
 - [Usage](#usage)
+- [NSPanel Lovelace UI mode](#nspanel-lovelace-ui-mode)
 - [Running without Docker (Nextion emulator only)](#running-without-docker-nextion-emulator-only)
 - [Testing](#testing)
 - [Project structure](#project-structure)
@@ -186,6 +187,55 @@ its boot page — that's expected; it moves to `home` once HA is bound.
   panels. `--dashboard-url` on `run_emulator.py` controls the viewer's
   dashboard link (`auto` = same host `:8090`, `''` hides it).
 
+## NSPanel Lovelace UI mode
+
+The [joBr99 NSPanel Lovelace UI](https://github.com/joBr99/nspanel-lovelace-ui) (LUI) can
+drive the emulated display instead of NSPanel-Easy firmware. There is no ESP32 in this
+mode: a host-side **virtual Berry driver** plays the panel's Tasmota role, and the
+upstream standalone manager (`ghcr.io/jobr99/nspanel-lovelace-ui`, `STANDALONE=1`) talks
+to it over MQTT exactly as it would to flashed hardware. Note the shipped
+`lui-release.tft` plays no part here — this emulator renders from the `.HMI` source,
+and there is no physical display to flash a `.tft` onto.
+
+Setup (the HMI is fetched, not vendored — see `displays/README.md` for the pinned
+source):
+
+```sh
+cp services/lui-manager/panels.yaml.example services/lui-manager/panels.yaml
+# edit panels.yaml: set a real Home Assistant long-lived access token
+# (HA profile -> Security), it points at http://homeassistant:8123 + mosquitto.
+docker compose -f docker-compose.yml -f docker-compose.lui.yml up -d \
+    mosquitto homeassistant nextion-emulator lui-berry lui-manager
+```
+
+Then open the display at http://127.0.0.1:8080 and (optionally) the LUI web editor at
+http://127.0.0.1:8099 (`admin` / `$NSPANEL_WEB_PASSWORD`, default `virtlab` — local lab
+only). The overlay profile-gates `esp32-emulator`/`web-dashboard` off, because
+`lui-berry` must be the sole client of the nextion UART bridge; add
+`--profile esp32hw` to return to the firmware stack.
+
+How it fits together:
+
+- **`nspanel/lui.py` + adapter shim** — LUI's `.HMI` pages parse `55 BB`-framed
+  payloads in `tmSerial` handlers that `nextion-tools` cannot run (no reparse mode /
+  `u[]` buffer). `LuiShim` extracts those handlers from the loaded project and
+  interprets the supported subset (`spstr`/`covx`/assignments/`vis`/`page`) against
+  virtual state, emitting the plain Nextion commands the real code would produce —
+  this is what makes every card render. Touch is synthesized likewise from each
+  component's own down/up code, and the `event,startup,...` frame (sent on hardware
+  by a spinner-timer `click` that partial-scripts bring-up drops) is emitted on the
+  Berry `recmod=1` bring-up while on the boot page.
+- **`services/lui-berry/`** — stdlib-only bridge: MQTT `cmnd/<panel>/CustomSend` →
+  Berry `55 BB` frames → emulator UART; emulator frames →
+  `tele/<panel>/RESULT {"CustomRecv": ...}`.
+- **`lui-manager`** — the upstream backend, configured by
+  `services/lui-manager/panels.yaml` (gitignored: it carries the HA token).
+
+Host tests (CI runs them): `tests/test_lui_protocol.py` (wire format + bridge
+helpers, no display needed) and `tests/test_lui_shim.py` (interpreter on synthetic
+pages, plus the real-HMI adapter loop when `nextion-tools` and the fetched `.HMI`
+are present — skipped, never faked, otherwise).
+
 ## Running without Docker (Nextion emulator only)
 
 The display emulator also runs stand-alone on the host — handy for protocol work:
@@ -290,6 +340,7 @@ Built incrementally, each milestone measured live rather than assumed:
 | 4 | Web dashboard: power, touchscreen, serial/MQTT/UART monitors, firmware upload/selection | [README.milestone4.md](README.milestone4.md) |
 | 5 | Multiple independent panels: per-device containers, flash, identity (MAC/MQTT) | [README.milestone5.md](README.milestone5.md) |
 | 6 | Advanced debugging: diagnostics, crash detection, compatibility report, snapshots, scenarios | [README.milestone6.md](README.milestone6.md) |
+| 7 | NSPanel Lovelace UI (LUI) drivable host-side: virtual Berry bridge + `.HMI` handler shim in the adapter, upstream standalone manager on MQTT | [NSPanel Lovelace UI mode](#nspanel-lovelace-ui-mode) |
 
 ## Known limitations
 

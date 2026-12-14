@@ -49,6 +49,10 @@ jobs:
           curl -fsSL --retry 3 -o displays/hmi/nspanel_landscape.hmi "$base/nspanel_landscape.hmi"
           curl -fsSL --retry 3 -o displays/hmi/nspanel_blank.hmi "$base/nspanel_blank.hmi"
           curl -fsSL --retry 3 -o displays/tft/nspanel_landscape.tft "$base/nspanel_landscape.tft"
+          # LUI (Lovelace UI) HMI, pinned by upstream commit (Milestone 7);
+          # sha256 2c9dcf1ae47590a94c5bceaa8fc8c2b44c7a40e3110e86a4d8cc83b6b34a1515 (see displays/README.md).
+          curl -fsSL --retry 3 -o displays/hmi/nspanel-lui.hmi \
+            https://raw.githubusercontent.com/joBr99/nspanel-lovelace-ui/4062beef7bc0fe6764b8c1a87ca870c5cc01f73e/HMI/nspanel.HMI
 
       - uses: actions/setup-python@v5
         with:
@@ -92,6 +96,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose config -q
       - run: docker compose config --services
+      # The LUI overlay must merge cleanly and keep esp32/web-dashboard off.
+      - run: docker compose -f docker-compose.yml -f docker-compose.lui.yml config -q
+      - run: docker compose -f docker-compose.yml -f docker-compose.lui.yml config --services
 
   docker:
     name: Docker image (${{ matrix.name }})
@@ -116,6 +123,10 @@ jobs:
           - name: homeassistant
             context: ./services/homeassistant
             file: ./services/homeassistant/Dockerfile
+            needs_hmi: false
+          - name: lui-berry
+            context: .
+            file: ./services/lui-berry/Dockerfile
             needs_hmi: false
     steps:
       - uses: actions/checkout@v4

@@ -1,0 +1,35 @@
+# NSPanel Lovelace UI standalone manager configuration (lab skeleton).
+#
+# Copy to panels.yaml next to this file and fill in a real Home Assistant
+# long-lived access token (HA profile -> Security -> Long-lived access
+# tokens). panels.yaml itself is gitignored -- it carries the token.
+#
+# The broker/topic names match the lab wiring in docker-compose.lui.yml:
+# lui-berry subscribes cmnd/nspanel/CustomSend and publishes
+# tele/nspanel/RESULT {"CustomRecv": ...}, exactly like a Tasmota panel.
+
+home_assistant_address: http://homeassistant:8123
+home_assistant_token: CHANGE_ME_LONG_LIVED_TOKEN
+mqtt_server: mosquitto
+mqtt_port: 1883
+# mqtt_username: nspanel
+# mqtt_password: CHANGE_ME
+
+nspanels:
+  nspanel:
+    panelRecvTopic: tele/nspanel/RESULT
+    panelSendTopic: cmnd/nspanel/CustomSend
+    model: eu
+    locale: en_US
+    timeZone: Europe/Berlin
+    timeFormat: "%H:%M"
+    dateFormat: full
+    screensaver:
+      entities:
+        - entity: weather.home
+    cards:
+      - type: cardEntities
+        title: Kitchen
+        key: home
+        entities:
+          - entity: light.kitchen

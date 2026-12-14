@@ -28,6 +28,7 @@ import re
 import struct
 import threading
 
+from .lui import LuiShim, decode_stream, demux_incoming, encode_frame
 from .nextion_core import NextionEmulator
 
 # Nextion .HMI binary-layout constants (verified against nextion_tools 0.2.0,
@@ -394,9 +395,18 @@ class NextionToolsAdapter:
     (raises if unavailable); "core" forces the stand-in.
     """
 
-    def __init__(self, hmi, hmi_path=None, prefer="auto", timeout=3.0, hold=0.05):
+    def __init__(self, hmi, hmi_path=None, prefer="auto", timeout=3.0, hold=0.05, lui=True):
         self.hmi = hmi
         self._hmi_path = hmi_path
+        self._lui_enabled = lui
+        self.lui = None              # LuiShim when the loaded project is LUI-shaped
+        self._lui_inbuf = b""
+        self._lui_pending_out = b""
+        # Serializes every LUI entry point (feed/drain/tick/touch/boot run on
+        # different threads: UART bridge vs the periodic tick): the shim's
+        # stream buffers (_outbuf/_lui_inbuf/_lui_pending_out) are not
+        # thread-safe, and a lost update splices frame fragments together.
+        self._lui_lock = threading.RLock()
         self._core = NextionEmulator(hmi)
         self.timeout = timeout
         self.hold = hold
@@ -431,6 +441,18 @@ class NextionToolsAdapter:
             project = project_from_hmi(self.hmi)
         tr = _InProcessTransport()
         defaults = _program_globals(getattr(project, "program", None))
+        # LUI shim extraction MUST happen now, before _drop_unsupported()
+        # strips unsupported lines (covx/btlen/crcput*) from the project
+        # events in place: the shim interprets that very code. Detection
+        # failure must never break the NSPanel-Easy path, hence the guard.
+        lui_shim = None
+        if self._lui_enabled:
+            try:
+                _pages = getattr(project, "pages", None) or []
+                if LuiShim.is_lui_project(_pages):
+                    lui_shim = LuiShim.from_project(_pages, globals_defaults=defaults)
+            except Exception as e:
+                print("[nextion] LUI shim unavailable: %r" % (e,), flush=True)
         try:
             # Partial scripts: drop only the lines/blocks the interpreter
             # refuses, skip events that still will not compile, and shim
@@ -472,11 +494,24 @@ class NextionToolsAdapter:
         self._transport = tr
         self._display = disp
         self.backend = "nextion-tools"
+        # LUI shim (Milestone 7): the Lovelace UI .HMI drives its pages from
+        # 55 BB-framed payloads parsed by tmSerial handlers that nextion-tools
+        # cannot run (no reparse mode / u[] buffer). Detect that project shape
+        # and interpret the extracted handlers in LuiShim instead. Detection
+        # failure must never break the NSPanel-Easy path, hence the guard.
+        if lui_shim is not None:
+            self.lui = lui_shim
+            self.lui.current_page = disp.page
+            print("[nextion] LUI shim active: %d instruction blocks extracted"
+                  % len(self.lui.blocks), flush=True)
 
     # --- protocol surface (what UartBridge calls) ---
 
     def feed(self, data):
         if self.real:
+            if self.lui is not None:
+                with self._lui_lock:
+                    return self._feed_lui(data)
             self._transport.feed_input(data)         # MCU -> display
             if self._shimmed:
                 # Answer `call report_display` the way the macro would (see
@@ -492,8 +527,54 @@ class NextionToolsAdapter:
             return self._with_page_report(self._pump())
         return self._core.feed(data)
 
+    def _feed_lui(self, data):
+        """LUI mode: demux 55 BB payloads from plain Nextion commands.
+
+        Payloads are executed by the LuiShim interpreter, whose emitted
+        commands are fed to the Display in order (page first, then the sets
+        its handler produced). Plain commands (recmod=1, dim=..., raw page)
+        pass through untouched, exactly as a Berry driver would send them.
+        """
+        items, self._lui_inbuf = demux_incoming(self._lui_inbuf + bytes(data))
+        try:
+            if self._display.page:
+                self.lui.current_page = self._display.page
+        except Exception:
+            pass
+        for kind, val in items:
+            if kind == "nx":
+                if val.strip():
+                    self._transport.feed_input(val + b"\xff\xff\xff")
+                    if val.strip() == b"recmod=1":
+                        self._maybe_synthesize_startup()
+                continue
+            for cmd in self.lui.handle(val):
+                self._transport.feed_input(cmd.encode("utf-8", "ignore") + b"\xff\xff\xff")
+        return self._pump()
+
+    def _maybe_synthesize_startup(self):
+        """Emit `event,startup,<tVersion>,eu` on Berry bring-up (pageStartup).
+
+        On hardware pageStartup's tmSpinner timer clicks bSendStartup every
+        spinner cycle to (re)send the startup event; `click`/`xpic`/
+        `doevents` do not survive partial-scripts bring-up, so it never
+        fires here and the manager would wait forever. The Berry driver's
+        own recmod=1 bring-up while the display sits on the boot page is
+        the faithful trigger.
+        """
+        try:
+            if self.lui.current_page != "pageStartup":
+                return
+            ver = self._display.value("pageStartup.tVersion.txt") or ""
+        except Exception:
+            return
+        self._lui_pending_out += encode_frame("event,startup,%s,eu" % ver)
+
     def drain(self):
         if self.real:
+            if self.lui is not None:
+                with self._lui_lock:
+                    return self._with_page_report(self._pump())
             return self._with_page_report(self._pump())
         return self._core.drain()
 
@@ -507,7 +588,7 @@ class NextionToolsAdapter:
         (run_emulator --start-page) must not emit a stale report, and the
         firmware's own `sendme` at setup already syncs it from there.
         """
-        if not (self.real and self._shimmed):
+        if not (self.real and self._shimmed) or self.lui is not None:
             return data
         page = self._display.page
         if not page or page == self._last_page_reported:
@@ -529,9 +610,21 @@ class NextionToolsAdapter:
             self._display.wait_until_idle(self.timeout)
         except Exception:
             pass
-        return self._transport.take()
+        raw = self._transport.take()
+        if self.lui is not None:
+            # Repair printh-emitted LUI frames (zero len/CRC words) and keep
+            # anything touch() synthesized in order ahead of fresh output.
+            out = self._lui_pending_out + self.lui.normalize_stream(raw)
+            self._lui_pending_out = b""
+            return out
+        return raw
 
     def touch(self, name):
+        if self.lui is not None and self.real:
+            with self._lui_lock:
+                self._touch_lui(name)
+            self._touch_log.append(name)
+            return
         if not self._has(name):
             return
         if self.real:
@@ -546,8 +639,76 @@ class NextionToolsAdapter:
             self._core.touch(name)
         self._touch_log.append(name)
 
+    def _touch_lui(self, name):
+        """LUI touch: press on the real display, then guarantee an event frame.
+
+        The press runs the HMI's own code first (local effects, navigation);
+        whatever it prints is normalized by _pump. If no complete event frame
+        came out (the send lines are usually dropped unsupported code), the
+        shim interprets the component's touch code itself and synthesizes
+        the frame the Berry driver would have published as CustomRecv.
+        """
+        page = None
+        values = {}
+        try:
+            page = self._display.page
+            prefix = (page or "") + "."
+            for key, val in list(self._display.components.items()):
+                if prefix and key.startswith(prefix):
+                    comp, _, attr = key[len(prefix):].partition(".")
+                    # vaTap is owned by the shim's persistent state (see
+                    # LuiShim.touch_payload); never seed it from the Display.
+                    if comp and attr and (comp, attr) != ("vaTap", "val"):
+                        values[(comp, attr)] = val
+            self._display.press(name, hold=self.hold)
+            self._display.wait_until_idle(self.timeout)
+        except Exception:
+            pass
+        raw = self._transport.take()
+        normalized = self.lui.normalize_stream(raw)
+        if not page:
+            self._lui_pending_out += normalized
+            return
+        # Refresh values post-press (sliders/taps move .val during the press).
+        try:
+            prefix = page + "."
+            for key, val in list(self._display.components.items()):
+                if key.startswith(prefix):
+                    comp, _, attr = key[len(prefix):].partition(".")
+                    if comp and attr and (comp, attr) != ("vaTap", "val"):
+                        values[(comp, attr)] = val
+        except Exception:
+            pass
+        payload, cmds = self.lui.touch_payload(page, name, values)
+        for cmd in cmds:
+            try:
+                self._transport.feed_input(cmd.encode("utf-8", "ignore") + b"\xff\xff\xff")
+            except Exception:
+                pass
+        if payload:
+            # Prefer the shim's frame: the Display's own printh output is
+            # built by partially dropped code (covx/btlen missing), so its
+            # payload text can be stale. Keep any non-event bytes it made.
+            kept, rest = [], normalized
+            while True:
+                frames, rest2 = decode_stream(rest)
+                if not frames:
+                    break
+                kept.append(frames[0])
+                rest = rest2
+                if not rest.startswith(b"\x55\xbb"):
+                    break
+            non_event = b"".join(encode_frame(p) for p in kept if not p.startswith("event,"))
+            self._lui_pending_out += non_event + rest + encode_frame(payload)
+        else:
+            self._lui_pending_out += normalized
+
     def boot(self):
         if self.real:
+            if self.lui is not None:
+                with self._lui_lock:
+                    self._display.boot()
+                    return self._pump()
             self._display.boot()
             return self._pump()
         return self._core.drain()
@@ -566,6 +727,9 @@ class NextionToolsAdapter:
 
     def tick(self, ms):
         if self.real:
+            if self.lui is not None:
+                with self._lui_lock:
+                    return self._pump()
             return self._pump()         # real engine fires its own timers while idling
         return self._core.tick(ms)
 

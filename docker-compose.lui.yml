@@ -1,0 +1,80 @@
+# NSPanel Lovelace UI (LUI) mode -- overlay on docker-compose.yml.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.lui.yml up -d \
+#       mosquitto nextion-emulator lui-berry lui-manager homeassistant
+#
+# (Name the services explicitly: in LUI mode the ESP32 container must stay
+# OFF -- the lui-berry service is the sole client of the nextion-emulator
+# UART bridge, playing the panel's Tasmota/Berry driver host-side. The
+# esp32-emulator service is profile-gated below so a plain `up` of the base
+# file plus this overlay does not start it either; web-dashboard depends on
+# esp32-emulator, so do not start web-dashboard in LUI mode.)
+#
+# How it fits together (Milestone 7):
+#   nextion-emulator  loads the LUI .HMI (displays/hmi/nspanel-lui.hmi,
+#                     fetched, not vendored -- see displays/README.md) and
+#                     its adapter shim interprets the pages' tmSerial
+#                     handlers, which nextion-tools cannot run natively.
+#   lui-berry         virtual Berry driver: MQTT cmnd/<panel>/CustomSend
+#                     -> 55 BB UART frames -> emulator; UART frames ->
+#                     tele/<panel>/RESULT {"CustomRecv": ...}.
+#   lui-manager       upstream standalone LUI backend
+#                     (ghcr.io/jobr99/nspanel-lovelace-ui, STANDALONE=1),
+#                     configured by services/lui-manager/panels.yaml
+#                     (copy panels.yaml.example and set a real HA token).
+#   homeassistant     the entities the cards show; create a long-lived
+#                     access token for panels.yaml (Profile -> Security).
+#
+# The shipped lui-release.tft is NOT used: this emulator renders from the
+# .HMI source, and no physical display exists to flash a .tft onto.
+
+services:
+  nextion-emulator:
+     # Same as base, but load the LUI HMI instead of NSPanel-Easy's.
+     command: ["python3", "-u", "run_emulator.py", "--host", "0.0.0.0", "--hmi-path", "/app/displays/hmi/nspanel-lui.hmi", "--start-page", ""]
+
+  # In LUI mode there is no ESP32: lui-berry owns the UART bridge. Gating
+  # esp32-emulator (and web-dashboard, which depends on it) behind a profile
+  # keeps `docker compose -f ... -f docker-compose.lui.yml up` from starting
+  # them (re-enable explicitly with `--profile esp32hw` when returning to
+  # the firmware path).
+  esp32-emulator:
+     profiles: ["esp32hw"]
+
+  web-dashboard:
+     profiles: ["esp32hw"]
+
+  lui-berry:
+     build:
+        context: .
+        dockerfile: services/lui-berry/Dockerfile
+     image: virtual-nspanel/lui-berry
+     environment:
+        PANEL: "nspanel"
+        MQTT_HOST: "mosquitto"
+        SERIAL_HOST: "nextion-emulator"
+     depends_on:
+        - mosquitto
+        - nextion-emulator
+     networks: [lab]
+     restart: unless-stopped
+
+  lui-manager:
+     image: ghcr.io/jobr99/nspanel-lovelace-ui:latest   # upstream standalone backend (docs/standalone-runtime.md)
+     environment:
+        STANDALONE: "1"
+        WEB_STANDALONE: "true"
+        WEB_USERNAME: "admin"
+        # Lab default only -- override via the shell/.env before exposing
+        # port 8099 anywhere beyond localhost.
+        WEB_PASSWORD: "${NSPANEL_WEB_PASSWORD:-virtlab}"
+        LOGLEVEL: "INFO"
+     ports:
+        - "8099:8099"     # LUI web editor (HTTP Basic; trusted LAN only)
+     volumes:
+        - ./services/lui-manager:/config   # holds panels.yaml (gitignored; copy the .example)
+     depends_on:
+        - mosquitto
+        - homeassistant
+     networks: [lab]
+     restart: unless-stopped
